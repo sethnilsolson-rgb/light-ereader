@@ -32,12 +32,14 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -626,9 +628,11 @@ class PdfReaderViewModel(
         val clamped = preservePermille.coerceIn(0, 1000)
         val next = _fontSize.value.next()
         _fontSize.value = next
-        liveScrollPermille = clamped
-        _targetScrollPermille.value = clamped
-        _scrollRequestToken.value = _scrollRequestToken.value + 1L
+        if (_pageMode.value == ReaderPageMode.SCROLL) {
+            liveScrollPermille = clamped
+            _targetScrollPermille.value = clamped
+            _scrollRequestToken.value = _scrollRequestToken.value + 1L
+        }
         viewModelScope.launch {
             repository.setFontSize(next)
         }
@@ -646,12 +650,8 @@ class PdfReaderViewModel(
         }
     }
 
-    fun toggleFullScreen(preservePermille: Int = liveScrollPermille) {
-        val clamped = preservePermille.coerceIn(0, 1000)
+    fun toggleFullScreen() {
         _isFullScreen.value = !_isFullScreen.value
-        liveScrollPermille = clamped
-        _targetScrollPermille.value = clamped
-        _scrollRequestToken.value = _scrollRequestToken.value + 1L
     }
 
     fun toggleProgressVisibility() {
@@ -989,6 +989,8 @@ class PdfReaderScreen(
         }
 
         var currentSubPageIndex by remember(pageIndex) { mutableIntStateOf(0) }
+        var pinnedAnchor by remember(pageIndex) { mutableStateOf<EReaderTextAnchor?>(null) }
+        var appliedPagedRequestToken by remember(pageIndex) { mutableLongStateOf(-1L) }
         val safeSubPageIndex = if (pagedPages.isEmpty()) 0 else currentSubPageIndex.coerceIn(0, pagedPages.lastIndex)
 
         // Read scroll permille lazily so scrolling long PDF text pages never recomposes the full screen
@@ -1010,13 +1012,14 @@ class PdfReaderScreen(
             }
         }
 
-        // Restore exact scroll target in PDF Text SCROLL mode
+        // Restore exact scroll target in PDF Text SCROLL mode (only on explicit navigation / font change / mode switch, never Full-Screen toggle)
         LaunchedEffect(pageIndex, scrollRequestToken, isTextMode, pageMode, textPage != null) {
             if (!isTextMode || pageMode != ReaderPageMode.SCROLL || textPage == null) return@LaunchedEffect
             val target = targetScrollPermille
             if (target <= 0) {
                 textScrollState.scrollTo(0)
             } else {
+                withFrameNanos { }
                 val maxVal = if (textScrollState.maxValue > 0) {
                     textScrollState.maxValue
                 } else {
@@ -1029,10 +1032,22 @@ class PdfReaderScreen(
             }
         }
 
-        // Restore exact sub-page in PDF Text PAGED mode
+        // Restore exact sub-page in PDF Text PAGED mode:
+        // - Explicit restore requests resolve via targetScrollPermille and set pinnedAnchor.
+        // - Relayouts (Full-Screen toggle, 2-frame viewport resize, font size change) resolve via exact pinnedAnchor WITHOUT overwriting it!
         LaunchedEffect(pageIndex, scrollRequestToken, isTextMode, pageMode, pagedPages) {
             if (!isTextMode || pageMode != ReaderPageMode.PAGED || pagedPages.isEmpty()) return@LaunchedEffect
-            currentSubPageIndex = EReaderPaginator.pageIndexForPermille(pagedPages, targetScrollPermille)
+            val isExplicitRequest = scrollRequestToken != appliedPagedRequestToken
+            val resolved = if (isExplicitRequest || pinnedAnchor == null) {
+                val mapped = EReaderPaginator.pageIndexForPermille(pagedPages, targetScrollPermille)
+                pinnedAnchor = pagedPages[mapped].startAnchor()
+                appliedPagedRequestToken = scrollRequestToken
+                mapped
+            } else {
+                EReaderPaginator.pageIndexForAnchor(pagedPages, pinnedAnchor!!)
+            }
+            currentSubPageIndex = resolved
+            viewModel.onTextScrollChanged(pagedPages[resolved].permilleStart)
         }
 
         // Persist scroll position in PDF Text SCROLL mode
@@ -1043,13 +1058,6 @@ class PdfReaderScreen(
                 .collect { permille ->
                     viewModel.onTextScrollChanged(permille)
                 }
-        }
-
-        // Persist sub-page position in PDF Text PAGED mode
-        LaunchedEffect(pageIndex, isTextMode, pageMode, safeSubPageIndex, pagedPages) {
-            if (!isTextMode || pageMode != ReaderPageMode.PAGED || pagedPages.isEmpty()) return@LaunchedEffect
-            val permille = pagedPages.getOrNull(safeSubPageIndex)?.permilleStart ?: 0
-            viewModel.onTextScrollChanged(permille)
         }
 
         fun findVisibleTextSnippet(): String {
@@ -1076,7 +1084,10 @@ class PdfReaderScreen(
         fun turnNextInTextMode() {
             if (pageMode == ReaderPageMode.PAGED) {
                 if (safeSubPageIndex < pagedPages.lastIndex) {
-                    currentSubPageIndex = safeSubPageIndex + 1
+                    val nextIdx = safeSubPageIndex + 1
+                    currentSubPageIndex = nextIdx
+                    pinnedAnchor = pagedPages[nextIdx].startAnchor()
+                    viewModel.onTextScrollChanged(pagedPages[nextIdx].permilleStart)
                 } else if (hasNext) {
                     viewModel.nextPage(landOnStart = true)
                 }
@@ -1088,7 +1099,10 @@ class PdfReaderScreen(
         fun turnPrevInTextMode() {
             if (pageMode == ReaderPageMode.PAGED) {
                 if (safeSubPageIndex > 0) {
-                    currentSubPageIndex = safeSubPageIndex - 1
+                    val prevIdx = safeSubPageIndex - 1
+                    currentSubPageIndex = prevIdx
+                    pinnedAnchor = pagedPages[prevIdx].startAnchor()
+                    viewModel.onTextScrollChanged(pagedPages[prevIdx].permilleStart)
                 } else if (hasPrev) {
                     viewModel.previousPage(landOnEnd = true)
                 } else {
@@ -1585,7 +1599,7 @@ class PdfReaderScreen(
                                         if (isOverlayOpen || isSelectingNoteWords) return@pointerInput
                                         detectTapGestures(
                                             onDoubleTap = {
-                                                viewModel.toggleFullScreen(readActiveTextPermille())
+                                                viewModel.toggleFullScreen()
                                             },
                                         )
                                     },
@@ -1677,7 +1691,7 @@ class PdfReaderScreen(
                                                         )
                                                     },
                                                     onDoubleTap = {
-                                                        viewModel.toggleFullScreen(readActiveTextPermille())
+                                                        viewModel.toggleFullScreen()
                                                     },
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -1744,7 +1758,7 @@ class PdfReaderScreen(
                                                         )
                                                     },
                                                     onDoubleTap = {
-                                                        viewModel.toggleFullScreen(readActiveTextPermille())
+                                                        viewModel.toggleFullScreen()
                                                     },
                                                     modifier = trackOffsetModifier
                                                         .fillMaxWidth()

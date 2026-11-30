@@ -15,6 +15,7 @@ import com.setholson.ereader.model.WordNoteUtils
 import com.setholson.ereader.ui.EReaderPage
 import com.setholson.ereader.ui.EReaderPageSlice
 import com.setholson.ereader.ui.EReaderPaginator
+import com.setholson.ereader.ui.EReaderTextAnchor
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
@@ -452,6 +453,42 @@ class EReaderTest {
         assertEquals(1, sliceAnnotated.spanStyles.size)
         assertEquals(0, sliceAnnotated.spanStyles[0].start)
         assertEquals(7, sliceAnnotated.spanStyles[0].end)
+    }
+
+    @Test
+    fun paginatorExactAnchorPreservesSpotAcrossFullScreenToggles() {
+        // Simulate normal viewport (6 pages) vs full-screen viewport (4 larger pages)
+        val normalPages = listOf(
+            EReaderPage(0, listOf(EReaderPageSlice(0, "p0a", false, false, false, 0)), permilleStart = 0),
+            EReaderPage(1, listOf(EReaderPageSlice(0, "p0b", false, false, true, 120)), permilleStart = 180),
+            EReaderPage(2, listOf(EReaderPageSlice(1, "p1a", false, false, false, 0)), permilleStart = 350),
+            EReaderPage(3, listOf(EReaderPageSlice(1, "p1b", false, false, true, 90)), permilleStart = 500),
+            EReaderPage(4, listOf(EReaderPageSlice(2, "p2a", false, false, false, 0)), permilleStart = 500), // colliding permille!
+            EReaderPage(5, listOf(EReaderPageSlice(3, "p3a", false, false, false, 0)), permilleStart = 850),
+        )
+        val fullScreenPages = listOf(
+            EReaderPage(0, listOf(EReaderPageSlice(0, "p0", false, false, false, 0)), permilleStart = 0),
+            EReaderPage(1, listOf(EReaderPageSlice(1, "p1a", false, false, false, 0)), permilleStart = 350),
+            EReaderPage(2, listOf(EReaderPageSlice(2, "p2a", false, false, false, 0)), permilleStart = 500),
+            EReaderPage(3, listOf(EReaderPageSlice(3, "p3a", false, false, false, 0)), permilleStart = 850),
+        )
+
+        // User is reading Normal Page 3 (block 1, char 90). Pin its exact startAnchor.
+        val anchor = normalPages[3].startAnchor()
+        assertEquals(EReaderTextAnchor(sourceIndex = 1, charOffset = 90), anchor)
+
+        // Enter Full Screen -> lands on Full-Screen Page 1 (which contains block 1, char 90)
+        val fsPage = EReaderPaginator.pageIndexForAnchor(fullScreenPages, anchor!!)
+        assertEquals(1, fsPage)
+
+        // Exit Full Screen (without overwriting pinnedAnchor) -> lands back on EXACTLY Normal Page 3 (zero drift!)
+        val backToNormal = EReaderPaginator.pageIndexForAnchor(normalPages, anchor)
+        assertEquals(3, backToNormal)
+
+        // Even when two pages collide at identical permilleStart = 500, anchor distinguishes Page 3 vs Page 4 exactly
+        val anchorPage4 = normalPages[4].startAnchor()!!
+        assertEquals(4, EReaderPaginator.pageIndexForAnchor(normalPages, anchorPage4))
+        assertEquals(2, EReaderPaginator.pageIndexForAnchor(fullScreenPages, anchorPage4))
     }
 
     private fun writeZip(target: File, entries: Map<String, String>) {

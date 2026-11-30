@@ -27,12 +27,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -352,9 +354,11 @@ class TextReaderViewModel(
         val clamped = preservePermille.coerceIn(0, 1000)
         val next = _fontSize.value.next()
         _fontSize.value = next
-        liveScrollPermille = clamped
-        _targetScrollPermille.value = clamped
-        _scrollRequestToken.value = _scrollRequestToken.value + 1L
+        if (_pageMode.value == ReaderPageMode.SCROLL) {
+            liveScrollPermille = clamped
+            _targetScrollPermille.value = clamped
+            _scrollRequestToken.value = _scrollRequestToken.value + 1L
+        }
         viewModelScope.launch {
             repository.setFontSize(next)
         }
@@ -372,12 +376,8 @@ class TextReaderViewModel(
         }
     }
 
-    fun toggleFullScreen(preservePermille: Int = liveScrollPermille) {
-        val clamped = preservePermille.coerceIn(0, 1000)
+    fun toggleFullScreen() {
         _isFullScreen.value = !_isFullScreen.value
-        liveScrollPermille = clamped
-        _targetScrollPermille.value = clamped
-        _scrollRequestToken.value = _scrollRequestToken.value + 1L
     }
 
     fun cycleProgressMode() {
@@ -659,6 +659,8 @@ class TextReaderScreen(
         }
 
         var currentPageIndex by remember(chapterIndex) { mutableIntStateOf(0) }
+        var pinnedAnchor by remember(chapterIndex) { mutableStateOf<EReaderTextAnchor?>(null) }
+        var appliedPagedRequestToken by remember(chapterIndex) { mutableLongStateOf(-1L) }
         val safePageIndex = if (pages.isEmpty()) 0 else currentPageIndex.coerceIn(0, pages.lastIndex)
 
         // Read current scroll position lazily (never triggers top-level recomposition on scroll!)
@@ -681,13 +683,14 @@ class TextReaderScreen(
             }
         }
 
-        // Restore exact scroll target in SCROLL mode
+        // Restore exact scroll target in SCROLL mode (only on explicit navigation / font change / mode switch, never Full-Screen toggle)
         LaunchedEffect(chapterIndex, scrollRequestToken, pageMode, currentChapter != null) {
             if (pageMode != ReaderPageMode.SCROLL || currentChapter == null) return@LaunchedEffect
             val target = targetScrollPermille
             if (target <= 0) {
                 scrollState.scrollTo(0)
             } else {
+                withFrameNanos { }
                 val maxVal = if (scrollState.maxValue > 0) {
                     scrollState.maxValue
                 } else {
@@ -700,10 +703,22 @@ class TextReaderScreen(
             }
         }
 
-        // Restore exact page index in PAGED mode (on chapter load, Full-Screen toggle, font size change, or Scroll -> Pages)
+        // Restore exact page index in PAGED mode:
+        // - Explicit restore requests (chapter load, bookmark jump, Scroll -> Pages) resolve via targetScrollPermille and set pinnedAnchor.
+        // - Relayouts (Full-Screen toggle, 2-frame viewport resize, font size change) resolve via exact pinnedAnchor WITHOUT overwriting it!
         LaunchedEffect(chapterIndex, scrollRequestToken, pageMode, pages) {
             if (pageMode != ReaderPageMode.PAGED || pages.isEmpty()) return@LaunchedEffect
-            currentPageIndex = EReaderPaginator.pageIndexForPermille(pages, targetScrollPermille)
+            val isExplicitRequest = scrollRequestToken != appliedPagedRequestToken
+            val resolved = if (isExplicitRequest || pinnedAnchor == null) {
+                val mapped = EReaderPaginator.pageIndexForPermille(pages, targetScrollPermille)
+                pinnedAnchor = pages[mapped].startAnchor()
+                appliedPagedRequestToken = scrollRequestToken
+                mapped
+            } else {
+                EReaderPaginator.pageIndexForAnchor(pages, pinnedAnchor!!)
+            }
+            currentPageIndex = resolved
+            viewModel.onScrollChanged(pages[resolved].permilleStart)
         }
 
         // Report scroll updates in SCROLL mode
@@ -714,13 +729,6 @@ class TextReaderScreen(
                 .collect { permille ->
                     viewModel.onScrollChanged(permille)
                 }
-        }
-
-        // Report page progress in PAGED mode
-        LaunchedEffect(chapterIndex, pageMode, safePageIndex, pages) {
-            if (pageMode != ReaderPageMode.PAGED || pages.isEmpty()) return@LaunchedEffect
-            val permille = pages.getOrNull(safePageIndex)?.permilleStart ?: 0
-            viewModel.onScrollChanged(permille)
         }
 
         fun findVisibleSnippet(): String {
@@ -743,7 +751,10 @@ class TextReaderScreen(
         fun turnNextPageOrChapter() {
             if (pageMode == ReaderPageMode.PAGED) {
                 if (safePageIndex < pages.lastIndex) {
-                    currentPageIndex = safePageIndex + 1
+                    val nextIdx = safePageIndex + 1
+                    currentPageIndex = nextIdx
+                    pinnedAnchor = pages[nextIdx].startAnchor()
+                    viewModel.onScrollChanged(pages[nextIdx].permilleStart)
                 } else if (hasNext) {
                     viewModel.nextChapter(landOnStart = true)
                 }
@@ -755,7 +766,10 @@ class TextReaderScreen(
         fun turnPrevPageOrChapter() {
             if (pageMode == ReaderPageMode.PAGED) {
                 if (safePageIndex > 0) {
-                    currentPageIndex = safePageIndex - 1
+                    val prevIdx = safePageIndex - 1
+                    currentPageIndex = prevIdx
+                    pinnedAnchor = pages[prevIdx].startAnchor()
+                    viewModel.onScrollChanged(pages[prevIdx].permilleStart)
                 } else if (hasPrev) {
                     viewModel.previousChapter(landOnEnd = true)
                 } else {
@@ -988,7 +1002,7 @@ class TextReaderScreen(
                                 if (isOverlayOpen || isSelectingNoteWords) return@pointerInput
                                 detectTapGestures(
                                     onDoubleTap = {
-                                        viewModel.toggleFullScreen(readActiveScrollPermille())
+                                        viewModel.toggleFullScreen()
                                     },
                                 )
                             },
@@ -1082,7 +1096,7 @@ class TextReaderScreen(
                                                             )
                                                         },
                                                         onDoubleTap = {
-                                                            viewModel.toggleFullScreen(readActiveScrollPermille())
+                                                            viewModel.toggleFullScreen()
                                                         },
                                                         modifier = Modifier.weight(1f),
                                                     )
@@ -1118,7 +1132,7 @@ class TextReaderScreen(
                                                         )
                                                     },
                                                     onDoubleTap = {
-                                                        viewModel.toggleFullScreen(readActiveScrollPermille())
+                                                        viewModel.toggleFullScreen()
                                                     },
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -1201,7 +1215,7 @@ class TextReaderScreen(
                                                             )
                                                         },
                                                         onDoubleTap = {
-                                                            viewModel.toggleFullScreen(readActiveScrollPermille())
+                                                            viewModel.toggleFullScreen()
                                                         },
                                                         modifier = Modifier.weight(1f),
                                                     )
@@ -1237,7 +1251,7 @@ class TextReaderScreen(
                                                         )
                                                     },
                                                     onDoubleTap = {
-                                                        viewModel.toggleFullScreen(readActiveScrollPermille())
+                                                        viewModel.toggleFullScreen()
                                                     },
                                                     modifier = trackOffsetModifier
                                                         .fillMaxWidth()

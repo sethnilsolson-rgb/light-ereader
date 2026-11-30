@@ -18,6 +18,11 @@ data class EReaderPageSlice(
     val charOffsetInBlock: Int = 0,
 )
 
+data class EReaderTextAnchor(
+    val sourceIndex: Int,
+    val charOffset: Int,
+)
+
 data class EReaderPage(
     val pageIndex: Int,
     val slices: List<EReaderPageSlice>,
@@ -26,6 +31,9 @@ data class EReaderPage(
     val previewSnippet: String
         get() = slices.firstOrNull { !it.isHeading }?.text
             ?: slices.firstOrNull()?.text.orEmpty()
+
+    fun startAnchor(): EReaderTextAnchor? =
+        slices.firstOrNull()?.let { EReaderTextAnchor(it.sourceIndex, it.charOffsetInBlock) }
 }
 
 /**
@@ -191,6 +199,30 @@ object EReaderPaginator {
         var match = 0
         for (i in pages.indices) {
             if (pages[i].permilleStart <= permille) {
+                match = i
+            } else {
+                break
+            }
+        }
+        return match
+    }
+
+    /**
+     * Finds the exact page containing [anchor] (identified by block index and character offset).
+     * Unlike coarse 0..1000 permille mapping, this stays exact to the character across Full-Screen
+     * toggles, two-frame viewport resizes, font size changes, and very long chapters.
+     */
+    fun pageIndexForAnchor(pages: List<EReaderPage>, anchor: EReaderTextAnchor): Int {
+        if (pages.isEmpty()) return 0
+        var match = 0
+        for (i in pages.indices) {
+            val first = pages[i].slices.firstOrNull() ?: continue
+            val cmp = if (first.sourceIndex != anchor.sourceIndex) {
+                first.sourceIndex.compareTo(anchor.sourceIndex)
+            } else {
+                first.charOffsetInBlock.compareTo(anchor.charOffset)
+            }
+            if (cmp <= 0) {
                 match = i
             } else {
                 break
