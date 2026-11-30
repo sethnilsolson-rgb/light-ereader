@@ -23,7 +23,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import com.setholson.ereader.data.ReaderEntryPoint
 import com.setholson.ereader.data.ReaderRepository
+import com.setholson.ereader.data.TextBookParser
 import com.setholson.ereader.db.ReaderDatabase
+import com.setholson.ereader.model.BookFormat
 import com.setholson.ereader.model.DictionaryPack
 import com.setholson.ereader.model.LibraryBook
 import com.setholson.ereader.model.ReaderPageMode
@@ -520,7 +522,61 @@ class SettingsScreen(
                             }
                         }
 
-                        // 4. MANAGE BOOKS
+                        // 4. QUICK GUIDE
+                        LightText(
+                            text = "QUICK GUIDE",
+                            variant = LightTextVariant.Detail,
+                            lighten = true,
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 18.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable {
+                                    navigateTo(screenFactory = { act ->
+                                        TextReaderScreen(
+                                            sealedActivity = act,
+                                            bookId = TextBookParser.WELCOME_GUIDE_ID,
+                                            bookFormat = BookFormat.GUIDE,
+                                            initialChapter = null,
+                                        )
+                                    })
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                LightText(
+                                    text = "E-Reader Quick Guide",
+                                    variant = LightTextVariant.Subheading,
+                                )
+                                LightText(
+                                    text = "How to add books, highlight, take notes & use full-screen mode.",
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SettingsPill("Read", highlighted = false) {
+                                navigateTo(screenFactory = { act ->
+                                    TextReaderScreen(
+                                        sealedActivity = act,
+                                        bookId = TextBookParser.WELCOME_GUIDE_ID,
+                                        bookFormat = BookFormat.GUIDE,
+                                        initialChapter = null,
+                                    )
+                                })
+                            }
+                        }
+
+                        // 5. MANAGE BOOKS
                         if (userBooks.isNotEmpty()) {
                             LightText(
                                 text = "MANAGE BOOKS (${userBooks.size})",
