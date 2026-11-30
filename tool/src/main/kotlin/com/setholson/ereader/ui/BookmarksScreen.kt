@@ -129,6 +129,8 @@ class BookmarksViewModel(
 
 class BookmarksScreen(
     sealedActivity: SealedLightActivity,
+    private val initialBookId: String? = null,
+    private val initialBookTitle: String? = null,
 ) : LightScreen<Unit, BookmarksViewModel>(sealedActivity) {
 
     private val vibrator = sealedActivity.vibrator
@@ -212,7 +214,15 @@ class BookmarksScreen(
         val notes by viewModel.notes.collectAsState()
         val keyboardOptionsFlow = rememberKeyboardOptions()
 
-        var page by remember { mutableStateOf<BookmarksHubPage>(BookmarksHubPage.Root) }
+        var page by remember {
+            mutableStateOf<BookmarksHubPage>(
+                if (!initialBookId.isNullOrBlank() && !initialBookTitle.isNullOrBlank()) {
+                    BookmarksHubPage.NotesChapters(initialBookId, initialBookTitle)
+                } else {
+                    BookmarksHubPage.Root
+                }
+            )
+        }
         var editingNote by remember { mutableStateOf<BookNoteEntity?>(null) }
 
         val bookGroups = remember(notes) {
@@ -226,7 +236,14 @@ class BookmarksScreen(
                     cur
                 }
                 is BookmarksHubPage.NotesBooks -> BookmarksHubPage.Root
-                is BookmarksHubPage.NotesChapters -> BookmarksHubPage.NotesBooks
+                is BookmarksHubPage.NotesChapters -> {
+                    if (!initialBookId.isNullOrBlank() && cur.bookId == initialBookId) {
+                        goBack()
+                        cur
+                    } else {
+                        BookmarksHubPage.NotesBooks
+                    }
+                }
                 is BookmarksHubPage.NotesChapterDetail -> BookmarksHubPage.NotesChapters(cur.bookId, cur.bookTitle)
             }
         }

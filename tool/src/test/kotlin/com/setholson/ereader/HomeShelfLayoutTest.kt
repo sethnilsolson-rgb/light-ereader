@@ -2,9 +2,12 @@ package com.setholson.ereader
 
 import com.setholson.ereader.model.BookFormat
 import com.setholson.ereader.model.LibraryBook
+import com.setholson.ereader.ui.formatDetailedPosition
+import com.setholson.ereader.ui.formatLastReadRelative
 import com.setholson.ereader.ui.partitionHomeBooks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -69,5 +72,21 @@ class HomeShelfLayoutTest {
         val result = partitionHomeBooks(books, continueBookId = "book-1.epub")
         assertTrue(result.visibleBooks.isEmpty())
         assertFalse(result.showMoreBooksRow)
+    }
+
+    @Test
+    fun `detailed position and relative timestamps format cleanly`() {
+        val epub = book(1).copy(currentPosition = 3, totalPositions = 18, progressPercent = 22)
+        assertEquals("Ch. 4 of 18 · 22%", formatDetailedPosition(epub))
+
+        val pdf = book(2).copy(format = BookFormat.PDF, currentPosition = 0, totalPositions = 240, progressPercent = 0)
+        assertEquals("Page 1 of 240", formatDetailedPosition(pdf))
+
+        val now = 1_000_000_000L
+        assertEquals("Just now", formatLastReadRelative(now - 30_000L, now))
+        assertEquals("15m ago", formatLastReadRelative(now - 15 * 60_000L, now))
+        assertEquals("3h ago", formatLastReadRelative(now - 3 * 3_600_000L, now))
+        assertEquals("Yesterday", formatLastReadRelative(now - 26 * 3_600_000L, now))
+        assertNull(formatLastReadRelative(null, now))
     }
 }
