@@ -405,7 +405,7 @@ fun ReaderNoteComposer(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (textStr.isEmpty()) {
                         BasicText(
-                            text = "Write your note\u2026",
+                            text = "Write a note\u2026 (or tap Done to keep underline)",
                             style = bodyStyle.copy(color = secondary.copy(alpha = 0.6f)),
                             modifier = Modifier.fillMaxWidth(),
                         )

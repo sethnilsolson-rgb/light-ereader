@@ -797,10 +797,6 @@ class PdfReaderViewModel(
 
         viewModelScope.launch {
             val existing = composing.existingNote
-            if (trimmed.isEmpty()) {
-                if (existing != null) repository.deleteNote(existing)
-                return@launch
-            }
             if (existing != null) {
                 repository.saveNote(
                     existing.copy(

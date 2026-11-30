@@ -111,16 +111,12 @@ class BookmarksViewModel(
     fun updateNoteText(note: BookNoteEntity, newText: String) {
         val trimmed = newText.trim()
         viewModelScope.launch {
-            if (trimmed.isEmpty()) {
-                repository.deleteNote(note)
-            } else {
-                repository.saveNote(
-                    note.copy(
-                        noteText = trimmed,
-                        updatedAt = System.currentTimeMillis(),
-                    )
+            repository.saveNote(
+                note.copy(
+                    noteText = trimmed,
+                    updatedAt = System.currentTimeMillis(),
                 )
-            }
+            )
         }
     }
 
@@ -574,14 +570,27 @@ class BookmarksScreen(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
-                                            LightText(
-                                                text = note.noteText,
-                                                variant = LightTextVariant.Paragraph,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(top = 5.dp)
-                                                    .lightClickable { editingNote = note },
-                                            )
+                                            val hasNoteText = note.noteText.isNotBlank()
+                                            if (hasNoteText) {
+                                                LightText(
+                                                    text = note.noteText,
+                                                    variant = LightTextVariant.Paragraph,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 5.dp)
+                                                        .lightClickable { editingNote = note },
+                                                )
+                                            } else {
+                                                LightText(
+                                                    text = "Underlined (tap to add note)",
+                                                    variant = LightTextVariant.Detail,
+                                                    lighten = true,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 5.dp)
+                                                        .lightClickable { editingNote = note },
+                                                )
+                                            }
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -606,7 +615,7 @@ class BookmarksScreen(
                                                         },
                                                     )
                                                     LightText(
-                                                        text = "Edit",
+                                                        text = if (hasNoteText) "Edit" else "Add Note",
                                                         variant = LightTextVariant.Detail,
                                                         modifier = Modifier.lightClickable {
                                                             editingNote = note
