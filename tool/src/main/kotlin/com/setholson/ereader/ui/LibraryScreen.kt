@@ -252,13 +252,14 @@ class LibraryScreen(
             continueBookId = continueBook?.id,
         )
 
-        // Expand Continue Reading into a rich hero card whenever there is room on Home (<= 3 shelf books)
+        // Expand Continue Reading into a rich hero card whenever there is comfortable room (<= 2 shelf books)
         val expandedContinue = continueBook != null &&
             !partition.showMoreBooksRow &&
-            partition.visibleBooks.size <= 3
+            partition.visibleBooks.size <= 2
+        val showThreeActionsInHero = expandedContinue && partition.visibleBooks.isEmpty()
         val showAddBooksRow = userBooks.isNotEmpty() &&
             !partition.showMoreBooksRow &&
-            partition.visibleBooks.size <= 2
+            partition.visibleBooks.size <= 1
 
         LightTheme(colors = themeColors) {
             val content = LightThemeTokens.colors.content
@@ -329,15 +330,15 @@ class LibraryScreen(
                             continueBook?.let { recent ->
                                 if (expandedContinue) {
                                     val heroWeight = when (partition.visibleBooks.size) {
-                                        0 -> 2.7f
-                                        1 -> 2.4f
-                                        2 -> 2.15f
-                                        else -> 1.95f
+                                        0 -> 2.85f
+                                        1 -> 2.35f
+                                        else -> 2.2f
                                     }
                                     ExpandedContinueCard(
                                         book = recent,
                                         bookNoteCount = continueBookNoteCount,
                                         loadingContents = loadingToc,
+                                        twoTierButtons = showThreeActionsInHero,
                                         onResume = { openBook(recent) },
                                         onOpenContents = {
                                             if (recent.format == BookFormat.PDF) {
@@ -387,7 +388,7 @@ class LibraryScreen(
                                     CompactContinueRow(
                                         book = recent,
                                         onClick = { openBook(recent) },
-                                        modifier = Modifier.weight(1.3f),
+                                        modifier = Modifier.weight(1.35f),
                                     )
                                 }
                                 HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
@@ -407,7 +408,7 @@ class LibraryScreen(
                                         BookmarksScreen(act)
                                     })
                                 },
-                                modifier = Modifier.weight(0.95f),
+                                modifier = Modifier.weight(0.9f),
                             )
                             if (hasBelowBookmarks) {
                                 HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
@@ -430,7 +431,7 @@ class LibraryScreen(
                                     useSubheading = roomyShelf,
                                     progressPercent = if (roomyShelf && book.progressPercent > 0) book.progressPercent else null,
                                     onClick = { openBook(book) },
-                                    modifier = Modifier.weight(if (roomyShelf) 1.15f else 1.0f),
+                                    modifier = Modifier.weight(if (roomyShelf) 1.05f else 1.0f),
                                 )
                                 val hasNext = idx < partition.visibleBooks.lastIndex ||
                                     partition.showMoreBooksRow ||
@@ -461,7 +462,7 @@ class LibraryScreen(
                                     subtitle = null,
                                     trailing = "Free Classics · Wi-Fi",
                                     onClick = { openAddBooks(AddBooksTab.CLASSICS) },
-                                    modifier = Modifier.weight(0.95f),
+                                    modifier = Modifier.weight(0.9f),
                                 )
                             }
                         }
@@ -513,15 +514,15 @@ private fun EmptyLibraryHero(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            HomeActionPill(
+            HomeActionButton(
                 label = "Free Classics",
                 filled = true,
                 onClick = onOpenClassics,
                 modifier = Modifier.weight(1f),
             )
-            HomeActionPill(
+            HomeActionButton(
                 label = "Wi-Fi Upload",
                 filled = false,
                 onClick = onOpenWifi,
@@ -536,6 +537,7 @@ private fun ExpandedContinueCard(
     book: LibraryBook,
     bookNoteCount: Int,
     loadingContents: Boolean,
+    twoTierButtons: Boolean,
     onResume: () -> Unit,
     onOpenContents: () -> Unit,
     onOpenNotes: () -> Unit,
@@ -543,6 +545,12 @@ private fun ExpandedContinueCard(
 ) {
     val content = LightThemeTokens.colors.content
     val progressFraction = (book.progressPercent.coerceIn(0, 100) / 100f)
+    val chaptersLabel = when {
+        loadingContents -> "Loading…"
+        book.format == BookFormat.PDF -> "From Page 1"
+        else -> "Chapters"
+    }
+    val notesLabel = if (bookNoteCount > 0) "Book Notes ($bookNoteCount)" else "Book Notes"
 
     Column(
         modifier = modifier
@@ -573,7 +581,7 @@ private fun ExpandedContinueCard(
             LightText(
                 text = book.title,
                 variant = LightTextVariant.Subheading,
-                maxLines = 2,
+                maxLines = if (twoTierButtons) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (book.author.isNotBlank()) {
@@ -613,32 +621,50 @@ private fun ExpandedContinueCard(
             Spacer(modifier = Modifier.height(6.dp))
             MonochromeProgressBar(fraction = progressFraction)
             Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HomeActionPill(
-                    label = "Resume",
+
+            if (twoTierButtons) {
+                HomeActionButton(
+                    label = "Continue Reading",
                     filled = true,
                     onClick = onResume,
-                    modifier = Modifier.weight(1.1f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                HomeActionPill(
-                    label = when {
-                        loadingContents -> "..."
-                        book.format == BookFormat.PDF -> "Page 1"
-                        else -> "Contents"
-                    },
-                    filled = false,
-                    onClick = onOpenContents,
-                    modifier = Modifier.weight(1f),
-                )
-                HomeActionPill(
-                    label = if (bookNoteCount > 0) "Notes ($bookNoteCount)" else "Notes",
-                    filled = false,
-                    onClick = onOpenNotes,
-                    modifier = Modifier.weight(1f),
-                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HomeActionButton(
+                        label = chaptersLabel,
+                        filled = false,
+                        onClick = onOpenContents,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HomeActionButton(
+                        label = notesLabel,
+                        filled = false,
+                        onClick = onOpenNotes,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HomeActionButton(
+                        label = "Continue",
+                        filled = true,
+                        onClick = onResume,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HomeActionButton(
+                        label = if (book.format == BookFormat.PDF) notesLabel else chaptersLabel,
+                        filled = false,
+                        onClick = if (book.format == BookFormat.PDF) onOpenNotes else onOpenContents,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -710,7 +736,7 @@ private fun MonochromeProgressBar(
 }
 
 @Composable
-private fun HomeActionPill(
+private fun HomeActionButton(
     label: String,
     filled: Boolean,
     onClick: () -> Unit,
@@ -721,19 +747,19 @@ private fun HomeActionPill(
     val fg = if (filled) LightThemeTokens.colors.background else content
     Box(
         modifier = modifier
-            .background(bg, RoundedCornerShape(4.dp))
+            .background(bg, RoundedCornerShape(5.dp))
             .border(
                 width = 1.dp,
                 color = content.copy(alpha = if (filled) 1f else 0.55f),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(5.dp),
             )
             .lightClickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         LightText(
             text = label,
-            variant = LightTextVariant.Superfine,
+            variant = LightTextVariant.Detail,
             color = fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
