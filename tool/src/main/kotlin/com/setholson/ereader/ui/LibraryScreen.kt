@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,7 +42,6 @@ import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
-import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
@@ -187,6 +187,8 @@ class LibraryScreen(
         val guideBook = books.firstOrNull { it.isBuiltIn }
 
         LightTheme(colors = themeColors) {
+            val content = LightThemeTokens.colors.content
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -219,21 +221,15 @@ class LibraryScreen(
                             .padding(start = 1.5f.gridUnitsAsDp()),
                     ) {
                         val rightPad = 1.5f.gridUnitsAsDp()
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
 
-                        // 1. Continue Reading
+                        // 1. Continue Reading (when present)
                         continueBook?.let { recent ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(end = rightPad, top = 4.dp, bottom = 14.dp)
-                                    .border(
-                                        width = 1.dp,
-                                        color = LightThemeTokens.colors.content.copy(alpha = 0.45f),
-                                        shape = RoundedCornerShape(4.dp),
-                                    )
-                                    .lightClickable { openBook(recent) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(end = rightPad, top = 4.dp, bottom = 12.dp)
+                                    .lightClickable { openBook(recent) },
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -247,7 +243,7 @@ class LibraryScreen(
                                     )
                                     FormatBadge(recent.format.badge)
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(3.dp))
                                 LightText(
                                     text = recent.title,
                                     variant = LightTextVariant.Subheading,
@@ -258,75 +254,68 @@ class LibraryScreen(
                                     text = formatBookProgress(recent),
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
-                                    modifier = Modifier.padding(top = 3.dp),
+                                    modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
-                        }
-
-                        // 2. Quick Add Buttons (Free Classics & Wi-Fi Upload)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = rightPad, bottom = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            QuickActionTile(
-                                title = "Free Classics",
-                                subtitle = "19 free books",
-                                onClick = { openAddBooks(AddBooksTab.CLASSICS) },
-                                modifier = Modifier.weight(1f),
-                            )
-                            QuickActionTile(
-                                title = "Wi-Fi Upload",
-                                subtitle = "Send from PC/Mac",
-                                onClick = { openAddBooks(AddBooksTab.WIFI) },
-                                modifier = Modifier.weight(1f),
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = content.copy(alpha = 0.2f),
+                                modifier = Modifier.padding(end = rightPad, bottom = 4.dp),
                             )
                         }
 
-                        // 3. Bookmarks & Notes Quick Entry
+                        // 2. Bookmarks & Notes (single quiet row)
+                        val notesMeta = buildList {
+                            if (noteCount > 0) add(if (noteCount == 1) "1 note" else "$noteCount notes")
+                            if (bookmarkCount > 0) add(if (bookmarkCount == 1) "1 saved" else "$bookmarkCount saved")
+                        }.joinToString(" · ")
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(end = rightPad, top = 2.dp, bottom = 14.dp)
+                                .padding(end = rightPad)
                                 .lightClickable {
                                     navigateTo(screenFactory = { act ->
                                         BookmarksScreen(act)
                                     })
-                                },
+                                }
+                                .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            LightText(
+                                text = "Bookmarks & Notes",
+                                variant = LightTextVariant.Paragraph,
+                            )
+                            if (notesMeta.isNotBlank()) {
                                 LightText(
-                                    text = "Bookmarks & Notes",
-                                    variant = LightTextVariant.Subheading,
-                                )
-                                val bmLabel = if (bookmarkCount == 1) "1 bookmark" else "$bookmarkCount bookmarks"
-                                val noteLabel = if (noteCount == 1) "1 note" else "$noteCount notes"
-                                LightText(
-                                    text = "$noteLabel • $bmLabel",
+                                    text = notesMeta,
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
-                                    modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
                         }
 
-                        // 4. User Library Section Header
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = content.copy(alpha = 0.16f),
+                            modifier = Modifier.padding(end = rightPad, bottom = 12.dp),
+                        )
+
+                        // 3. Books Library
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(end = rightPad, bottom = 8.dp),
+                                .padding(end = rightPad, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             LightText(
-                                text = "LIBRARY (${userBooks.size})",
+                                text = if (userBooks.isEmpty()) "BOOKS" else "BOOKS (${userBooks.size})",
                                 variant = LightTextVariant.Detail,
                                 lighten = true,
                                 modifier = Modifier.weight(1f),
                             )
                             LightText(
-                                text = if (isScanning) "Scanning..." else "↻ Refresh",
+                                text = if (isScanning) "Scanning…" else "Refresh",
                                 variant = LightTextVariant.Detail,
                                 lighten = true,
                                 modifier = Modifier.lightClickable { viewModel.refreshLibrary() },
@@ -337,51 +326,69 @@ class LibraryScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(end = rightPad, bottom = 16.dp)
+                                    .padding(end = rightPad, top = 4.dp, bottom = 14.dp)
                                     .border(
                                         width = 1.dp,
-                                        color = LightThemeTokens.colors.content.copy(alpha = 0.35f),
-                                        shape = RoundedCornerShape(4.dp),
+                                        color = content.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(5.dp),
                                     )
                                     .lightClickable { openAddBooks(AddBooksTab.CLASSICS) }
                                     .padding(horizontal = 12.dp, vertical = 12.dp),
                             ) {
                                 LightText(
-                                    text = "No Books Yet",
+                                    text = "Add Books",
                                     variant = LightTextVariant.Subheading,
                                 )
                                 LightText(
-                                    text = "Tap Free Classics above to download 19 classic books right on your phone, or tap Wi-Fi Upload to drag-and-drop your own .epub, .pdf, .txt, or .md files from any computer.",
+                                    text = "Tap here or + to browse Free Classics or send files over Wi-Fi.",
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
-                                    modifier = Modifier.padding(top = 4.dp),
+                                    modifier = Modifier.padding(top = 3.dp),
                                 )
                             }
                         } else {
-                            userBooks.forEach { book ->
+                            userBooks.forEachIndexed { idx, book ->
                                 BookRowItem(
                                     book = book,
                                     onClick = { openBook(book) },
                                     modifier = Modifier.padding(end = rightPad),
                                 )
+                                if (idx < userBooks.lastIndex) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = content.copy(alpha = 0.14f),
+                                        modifier = Modifier.padding(end = rightPad),
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
                         }
 
-                        // 5. Built-in Quick Guide
+                        // 4. Built-in Quick Guide (quiet link at bottom when books exist)
                         guideBook?.let { guide ->
-                            Spacer(modifier = Modifier.height(6.dp))
-                            LightText(
-                                text = "GETTING STARTED",
-                                variant = LightTextVariant.Detail,
-                                lighten = true,
-                                modifier = Modifier.padding(bottom = 6.dp),
-                            )
-                            BookRowItem(
-                                book = guide,
-                                onClick = { openBook(guide) },
-                                modifier = Modifier.padding(end = rightPad),
-                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            if (userBooks.isEmpty()) {
+                                LightText(
+                                    text = "GUIDE",
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                )
+                                BookRowItem(
+                                    book = guide,
+                                    onClick = { openBook(guide) },
+                                    modifier = Modifier.padding(end = rightPad),
+                                )
+                            } else {
+                                LightText(
+                                    text = "Quick Guide",
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier
+                                        .padding(end = rightPad, top = 4.dp)
+                                        .lightClickable { openBook(guide) }
+                                        .padding(vertical = 6.dp),
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(18.dp))
@@ -389,40 +396,6 @@ class LibraryScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun QuickActionTile(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .border(
-                width = 1.dp,
-                color = LightThemeTokens.colors.content.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(4.dp),
-            )
-            .lightClickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-    ) {
-        LightText(
-            text = title,
-            variant = LightTextVariant.Subheading,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        LightText(
-            text = subtitle,
-            variant = LightTextVariant.Detail,
-            lighten = true,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 2.dp),
-        )
     }
 }
 
@@ -435,8 +408,8 @@ private fun BookRowItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 9.dp)
-            .lightClickable(onClick = onClick),
+            .lightClickable(onClick = onClick)
+            .padding(vertical = 9.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -449,12 +422,10 @@ private fun BookRowItem(
             val detailParts = buildList {
                 if (book.author.isNotBlank()) add(book.author)
                 if (book.progressPercent > 0) add("${book.progressPercent}%")
-                val sz = formatFileSize(book.fileSizeBytes)
-                if (sz.isNotBlank()) add(sz)
             }
             if (detailParts.isNotEmpty()) {
                 LightText(
-                    text = detailParts.joinToString(" • "),
+                    text = detailParts.joinToString(" · "),
                     variant = LightTextVariant.Detail,
                     lighten = true,
                     maxLines = 1,
@@ -474,7 +445,7 @@ private fun FormatBadge(label: String) {
         modifier = Modifier
             .border(
                 width = 1.dp,
-                color = LightThemeTokens.colors.content.copy(alpha = 0.5f),
+                color = LightThemeTokens.colors.content.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(3.dp),
             )
             .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -495,7 +466,7 @@ private fun formatBookProgress(book: LibraryBook): String {
     return buildString {
         if (book.author.isNotBlank()) {
             append(book.author)
-            append(" • ")
+            append(" · ")
         }
         append("$unit $current of $total")
         if (book.progressPercent > 0) {
