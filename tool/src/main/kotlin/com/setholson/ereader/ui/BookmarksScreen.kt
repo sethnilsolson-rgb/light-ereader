@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -250,34 +251,25 @@ class BookmarksScreen(
 
         val dateFormatter = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
 
+        LaunchedEffect(editingNote) {
+            val activeEdit = editingNote ?: return@LaunchedEffect
+            editReaderNote(
+                title = activeEdit.chapterTitle.ifBlank { "Edit Note" },
+                quotedExcerpt = activeEdit.quotedText,
+                initialText = activeEdit.noteText,
+                onSave = { updated ->
+                    viewModel.updateNoteText(activeEdit, updated)
+                    editingNote = null
+                },
+                onBack = { editingNote = null },
+                onDelete = {
+                    viewModel.deleteNote(activeEdit)
+                    editingNote = null
+                },
+            )
+        }
+
         LightTheme(colors = themeColors) {
-            val activeEdit = editingNote
-            if (activeEdit != null) {
-                val noteFieldState = remember(activeEdit.id) {
-                    TextFieldState(
-                        initialText = activeEdit.noteText,
-                        initialSelection = TextRange(activeEdit.noteText.length),
-                    )
-                }
-                ReaderNoteComposer(
-                    title = activeEdit.chapterTitle.ifBlank { "Edit Note" },
-                    quotedExcerpt = activeEdit.quotedText,
-                    state = noteFieldState,
-                    keyboardOptionsFlow = keyboardOptionsFlow,
-                    vibrator = vibrator,
-                    onSave = { updated ->
-                        viewModel.updateNoteText(activeEdit, updated)
-                        editingNote = null
-                    },
-                    onBack = { editingNote = null },
-                    onDelete = {
-                        viewModel.deleteNote(activeEdit)
-                        editingNote = null
-                    },
-                    editorKey = "edit-note-${activeEdit.id}",
-                )
-                return@LightTheme
-            }
 
             Box(
                 modifier = Modifier

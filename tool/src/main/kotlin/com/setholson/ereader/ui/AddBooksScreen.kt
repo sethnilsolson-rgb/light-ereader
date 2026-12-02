@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,19 +37,18 @@ import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.buildDatabase
+import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextField
-import com.thelightphone.sdk.ui.LightTextInputEditor
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
-import com.thelightphone.sdk.ui.defaultKeyboardOptions
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 import kotlinx.coroutines.Dispatchers
@@ -282,26 +280,7 @@ class AddBooksScreen(
         val urlStatus by viewModel.urlStatus.collectAsState()
         val errorText by viewModel.errorText.collectAsState()
 
-        var editingUrl by remember { mutableStateOf(false) }
-
         LightTheme(colors = themeColors) {
-            if (editingUrl) {
-                val urlFieldState = rememberTextFieldState(initialText = urlValue)
-                val keyboardOpts = remember { MutableStateFlow(defaultKeyboardOptions()) }
-                LightTextInputEditor(
-                    title = "Book Link (URL)",
-                    state = urlFieldState,
-                    keyboardOptionsFlow = keyboardOpts,
-                    submitLabel = "DONE",
-                    singleLine = true,
-                    onSubmit = { entered ->
-                        viewModel.setUrlValue(entered.toString())
-                        editingUrl = false
-                    },
-                    onBack = { editingUrl = false },
-                )
-                return@LightTheme
-            }
 
             Box(
                 modifier = Modifier
@@ -578,7 +557,19 @@ class AddBooksScreen(
                                     label = "Direct Book URL:",
                                     value = urlValue,
                                     placeholder = "Tap to type https://...epub",
-                                    onClick = { editingUrl = true },
+                                    onClick = {
+                        editText(
+                            title = "Book Link (URL)",
+                            text = urlValue,
+                            singleLine = true,
+                            autoCapitalize = false,
+                            submitLabel = "DONE",
+                        ) { result ->
+                            if (result is LightTextEditResult.Submitted) {
+                                viewModel.setUrlValue(result.text)
+                            }
+                        }
+                    },
                                     modifier = Modifier.padding(end = rightPad, bottom = 14.dp),
                                 )
 
