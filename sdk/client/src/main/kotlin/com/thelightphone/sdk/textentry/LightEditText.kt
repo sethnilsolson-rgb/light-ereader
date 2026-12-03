@@ -18,7 +18,6 @@ import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LocalExternalTextEntry
-import kotlinx.coroutines.CompletableDeferred
 
 /** how the user finished [SimpleLightScreen.editText] */
 sealed interface LightTextEditResult {
@@ -46,22 +45,22 @@ internal class TextEditOptions(
 
 /**
  * [LightTextInputEditor] with the embedded keyboard, on its own screen: [SimpleLightScreen.editText]
- * when there's no keyboard app. Completes [finished] when it closes, however that happens.
+ * when there's no keyboard app. Delivers its [LightTextEditResult] when it closes.
  */
 internal class TextEditorScreen(
     sealedActivity: SealedLightActivity,
     private val options: TextEditOptions,
-    private val finished: CompletableDeferred<LightTextEditResult>,
 ) : SimpleLightScreen<LightTextEditResult>(sealedActivity) {
 
     private fun finish(outcome: LightTextEditResult) {
-        finished.complete(outcome)
         goBack(outcome)
     }
 
     // e.g. system back, which pops the screen without a result
     override fun onScreenDestroy() {
-        finished.complete(LightTextEditResult.Cancelled)
+        if (result == null) {
+            result = LightTextEditResult.Cancelled
+        }
     }
 
     @Composable

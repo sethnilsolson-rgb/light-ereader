@@ -4,18 +4,21 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -23,8 +26,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.password
@@ -54,9 +59,10 @@ import com.thelightphone.sdk.ContextLightVibrator
 import com.thelightphone.sdk.ui.keyboard.LightEmbeddedLp3Keyboard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
 
-private const val INPUT_UNDERLINE_THICKNESS_PX = 3f
-private const val INPUT_UNDERLINE_GAP_GRID_UNITS = 0.5f
+private const val INPUT_UNDERLINE_THICKNESS_PX = 2f
+private const val INPUT_UNDERLINE_GAP_GRID_UNITS = 0.35f
 private const val PASSWORD_MASK_CHAR = '\u2022'
 
 /**
@@ -325,7 +331,8 @@ private fun EmbeddedTextInputEditor(
  * Full-screen text entry matching LightOS `DisplayWithKeyboardPortrait`
  *
  * - Top bar with back button + title
- * - Remaining space shows underlined heading-style input (top-aligned)
+ * - Remaining space shows a scrollable body-sized editor (multi-line) or cleanly centered
+ *   horizontally scrollable field (single-line)
  * - Embedded LP3 keyboard, and [LightBottomBar] below it
  *
  * A [password] is single line, shown as dots, and can't be selected or copied.
@@ -389,8 +396,10 @@ private fun TextInputEditorLayout(
     password: Boolean,
 ) {
     val colors = LightThemeTokens.colors
-    val inputStyle = lightInputTextStyle()
+    val density = LocalDensity.current
+    val inputStyle = lightInputTextStyle(singleLine = singleLine)
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val displayText = if (password) PASSWORD_MASK_CHAR.toString().repeat(state.text.length) else state.text.toString()
 
     Surface {
         Column(modifier = modifier.fillMaxSize()) {
@@ -404,78 +413,232 @@ private fun TextInputEditorLayout(
                     null
                 },
                 center = LightTopBarCenter.Text(title),
-                modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+                modifier = Modifier.padding(bottom = 0.25f.gridUnitsAsDp()),
             )
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 2f.gridUnitsAsDp())
-                    .then(
-                        when (input) {
-                            is EditorInput.ReopenExternal -> Modifier.lightClickable(onClick = input.onTap)
-                            is EditorInput.Embedded -> Modifier.pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    textLayout?.let { layout ->
-                                        state.edit {
-                                            selection =
-                                                TextRange(layout.getOffsetForPosition(down.position))
-                                        }
-                                    }
-                                    drag(down.id) { change ->
-                                        textLayout?.let { layout ->
-                                            state.edit {
-                                                selection =
-                                                    TextRange(layout.getOffsetForPosition(change.position))
+            if (singleLine) {
+                val hScrollState = rememberScrollState()
+                var viewportWidthPx by remember { mutableIntStateOf(0) }
+
+                LaunchedEffect(state.selection, displayText.length, textLayout, viewportWidthPx) {
+                    val layout = textLayout ?: return@LaunchedEffect
+                    if (viewportWidthPx <= 0) return@LaunchedEffect
+                    val cursorPos = state.selection.min.coerceIn(0, layout.layoutInput.text.length)
+                    val cursorX = layout.getCursorRect(cursorPos).left
+                    val marginPx = with(density) { 24.dp.toPx() }
+                    val visibleStart = hScrollState.value.toFloat()
+                    val visibleEnd = visibleStart + viewportWidthPx
+                    when {
+                        cursorX + marginPx > visibleEnd -> {
+                            val target = (cursorX + marginPx - viewportWidthPx).roundToInt()
+                                .coerceIn(0, hScrollState.maxValue)
+                            hScrollState.scrollTo(target)
+                        }
+                        cursorX - marginPx < visibleStart -> {
+                            val target = (cursorX - marginPx).roundToInt()
+                                .coerceIn(0, hScrollState.maxValue)
+                            hScrollState.scrollTo(target)
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 1.5f.gridUnitsAsDp()),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds()
+                                .onSizeChanged { viewportWidthPx = it.width },
+                        ) {
+                            val minWidthDp = with(density) { viewportWidthPx.toDp() }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(hScrollState)
+                                    .then(
+                                        when (input) {
+                                            is EditorInput.ReopenExternal -> Modifier.lightClickable(onClick = input.onTap)
+                                            is EditorInput.Embedded -> Modifier.pointerInput(Unit) {
+                                                detectTapGestures { offset ->
+                                                    textLayout?.let { layout ->
+                                                        state.edit {
+                                                            selection = TextRange(layout.getOffsetForPosition(offset))
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
-                                        change.consume()
-                                    }
+                                    )
+                                    .padding(end = 6.dp),
+                            ) {
+                                BasicText(
+                                    text = displayText,
+                                    style = inputStyle,
+                                    onTextLayout = { textLayout = it },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Visible,
+                                    modifier = Modifier
+                                        .widthIn(min = minWidthDp)
+                                        .then(if (password) Modifier.semantics { password() } else Modifier),
+                                )
+                                if (input is EditorInput.Embedded) textLayout?.let { layout ->
+                                    val cursorPos = state.selection.min.coerceIn(0, layout.layoutInput.text.length)
+                                    val rect = layout.getCursorRect(cursorPos)
+                                    Box(
+                                        modifier = Modifier
+                                            .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+                                            .width(2.dp)
+                                            .height(with(density) { rect.height.toDp() })
+                                            .background(colors.content),
+                                    )
                                 }
                             }
                         }
-                    ),
-                contentAlignment = Alignment.TopStart,
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // plain text, not a selectable field, so there's nothing to copy; a password
-                    // is masked one dot per char, so cursor offsets still line up with the text
-                    BasicText(
-                        text = if (password) PASSWORD_MASK_CHAR.toString().repeat(state.text.length) else state.text.toString(),
-                        style = inputStyle,
-                        onTextLayout = { textLayout = it },
-                        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
-                        softWrap = !singleLine,
-                        overflow = if (singleLine) TextOverflow.StartEllipsis else TextOverflow.Clip,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (password) Modifier.semantics { password() } else Modifier),
-                    )
-                    Spacer(
-                        modifier = Modifier.height(
-                            INPUT_UNDERLINE_GAP_GRID_UNITS.gridUnitsAsDp(),
-                        ),
-                    )
-                    Spacer(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(INPUT_UNDERLINE_THICKNESS_PX.designVerticalPxToDp())
-                            .background(colors.content),
-                    )
+                        Spacer(
+                            modifier = Modifier.height(
+                                INPUT_UNDERLINE_GAP_GRID_UNITS.gridUnitsAsDp(),
+                            ),
+                        )
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(INPUT_UNDERLINE_THICKNESS_PX.designVerticalPxToDp())
+                                .background(colors.content.copy(alpha = 0.72f)),
+                        )
+                    }
                 }
-                if (input is EditorInput.Embedded) textLayout?.let { layout ->
+            } else {
+                // Multi-line full-height scrollable writing area
+                val vScrollState = rememberScrollState()
+                var viewportHeightPx by remember { mutableIntStateOf(0) }
+                val verticalPaddingPx = with(density) { 10.dp.toPx() }
+
+                LaunchedEffect(state.selection, displayText.length, textLayout, viewportHeightPx) {
+                    val layout = textLayout ?: return@LaunchedEffect
+                    if (viewportHeightPx <= 0) return@LaunchedEffect
                     val cursorPos = state.selection.min.coerceIn(0, layout.layoutInput.text.length)
                     val rect = layout.getCursorRect(cursorPos)
+                    val cursorTop = rect.top + verticalPaddingPx
+                    val cursorBottom = rect.bottom + verticalPaddingPx
+                    val visibleTop = vScrollState.value.toFloat()
+                    val visibleBottom = visibleTop + viewportHeightPx
+                    val edgeMargin = with(density) { 12.dp.toPx() }
+                    when {
+                        cursorBottom + edgeMargin > visibleBottom -> {
+                            val target = (cursorBottom + edgeMargin - viewportHeightPx).roundToInt()
+                                .coerceIn(0, vScrollState.maxValue)
+                            vScrollState.scrollTo(target)
+                        }
+                        cursorTop - edgeMargin < visibleTop -> {
+                            val target = (cursorTop - edgeMargin).roundToInt()
+                                .coerceIn(0, vScrollState.maxValue)
+                            vScrollState.scrollTo(target)
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                        .onSizeChanged { viewportHeightPx = it.height },
+                ) {
+                    val minHeightDp = with(density) { viewportHeightPx.toDp() }
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset(rect.left.toInt(), rect.top.toInt()) }
-                            .width(2.dp)
-                            .height(with(LocalDensity.current) { rect.height.toDp() })
-                            .background(colors.content),
-                    )
+                            .fillMaxSize()
+                            .verticalScroll(vScrollState)
+                            .padding(
+                                start = 1.5f.gridUnitsAsDp(),
+                                end = 1.5f.gridUnitsAsDp(),
+                                top = 8.dp,
+                                bottom = 14.dp,
+                            ),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = (minHeightDp - 22.dp).coerceAtLeast(48.dp))
+                                .then(
+                                    when (input) {
+                                        is EditorInput.ReopenExternal -> Modifier.lightClickable(onClick = input.onTap)
+                                        is EditorInput.Embedded -> Modifier.pointerInput(Unit) {
+                                            detectTapGestures { offset ->
+                                                textLayout?.let { layout ->
+                                                    state.edit {
+                                                        selection = TextRange(layout.getOffsetForPosition(offset))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                ),
+                        ) {
+                            BasicText(
+                                text = displayText,
+                                style = inputStyle,
+                                onTextLayout = { textLayout = it },
+                                maxLines = Int.MAX_VALUE,
+                                softWrap = true,
+                                overflow = TextOverflow.Clip,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (input is EditorInput.Embedded) textLayout?.let { layout ->
+                                val cursorPos = state.selection.min.coerceIn(0, layout.layoutInput.text.length)
+                                val rect = layout.getCursorRect(cursorPos)
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+                                        .width(2.dp)
+                                        .height(with(density) { rect.height.toDp() })
+                                        .background(colors.content),
+                                )
+                            }
+                        }
+                    }
+
+                    // Subtle scrollbar thumb when multi-line text overflows the viewport
+                    if (vScrollState.maxValue > 0 && viewportHeightPx > 0) {
+                        val maxScroll = vScrollState.maxValue
+                        val totalContentPx = viewportHeightPx + maxScroll
+                        val trackInsetPx = with(density) { 8.dp.toPx() }
+                        val trackHeightPx = (viewportHeightPx - trackInsetPx * 2f).coerceAtLeast(1f)
+                        val thumbFraction = (viewportHeightPx.toFloat() / totalContentPx.toFloat()).coerceIn(0.15f, 0.85f)
+                        val thumbHeightPx = (trackHeightPx * thumbFraction).coerceAtLeast(with(density) { 20.dp.toPx() })
+                        val travelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(end = 4.dp)
+                                .offset {
+                                    val progress = if (maxScroll > 0) {
+                                        vScrollState.value.toFloat() / maxScroll.toFloat()
+                                    } else {
+                                        0f
+                                    }
+                                    IntOffset(0, (trackInsetPx + travelPx * progress).roundToInt())
+                                }
+                                .width(2.5.dp)
+                                .height(with(density) { thumbHeightPx.toDp() })
+                                .background(colors.content.copy(alpha = 0.35f), RoundedCornerShape(2.dp)),
+                        )
+                    }
                 }
+
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(colors.content.copy(alpha = 0.16f)),
+                )
             }
 
             val bottomBar = @Composable {
@@ -530,10 +693,11 @@ private fun factory(
     }
 
 @Composable
-private fun lightInputTextStyle(): TextStyle {
+private fun lightInputTextStyle(singleLine: Boolean): TextStyle {
     val colors = LightThemeTokens.colors
     val t = LightThemeTokens.typography
-    return t.heading
+    val base = if (singleLine) t.subheading else t.paragraph
+    return base
         .copy(
             color = colors.content,
         )

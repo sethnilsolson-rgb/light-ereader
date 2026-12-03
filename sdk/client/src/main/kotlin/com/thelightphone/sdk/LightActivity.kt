@@ -126,7 +126,9 @@ class LightActivity internal constructor() : ComponentActivity() {
             }
         }
         val result = CompletableDeferred<LightTextEditResult>()
-        navigateTo(TextEditorScreen(SealedLightActivity(this), options, result))
+        navigateTo(TextEditorScreen(SealedLightActivity(this), options)) { outcome ->
+            result.complete(outcome)
+        }
         return result.await()
     }
 
@@ -146,6 +148,7 @@ class LightActivity internal constructor() : ComponentActivity() {
         current.viewModelStoreOwner.viewModelStore.clear()
         backStack.removeAt(backStack.lastIndex)
         if (backStack.isEmpty()) {
+            current.deliverResult()
             finish()
             return
         }
