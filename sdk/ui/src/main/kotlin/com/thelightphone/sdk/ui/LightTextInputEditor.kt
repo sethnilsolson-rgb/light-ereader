@@ -27,6 +27,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -331,7 +332,8 @@ private fun EmbeddedTextInputEditor(
  * Full-screen text entry matching LightOS `DisplayWithKeyboardPortrait`
  *
  * - Top bar with back button + title
- * - Remaining space shows a scrollable body-sized editor (multi-line) or cleanly centered
+ * - Remaining space shows a bottom-anchored scrollable body-sized editor (multi-line,
+ *   growing upward from right above the keyboard like native LightOS tools) or bottom-anchored
  *   horizontally scrollable field (single-line)
  * - Embedded LP3 keyboard, and [LightBottomBar] below it
  *
@@ -446,8 +448,12 @@ private fun TextInputEditorLayout(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 1.5f.gridUnitsAsDp()),
-                    contentAlignment = Alignment.CenterStart,
+                        .padding(
+                            start = 1.5f.gridUnitsAsDp(),
+                            end = 1.5f.gridUnitsAsDp(),
+                            bottom = 18.dp,
+                        ),
+                    contentAlignment = Alignment.BottomStart,
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Box(
@@ -515,29 +521,39 @@ private fun TextInputEditorLayout(
                     }
                 }
             } else {
-                // Multi-line full-height scrollable writing area
+                // Multi-line full-height scrollable writing area, bottom-anchored right above
+                // the keyboard so text grows upward like native LightOS tools, then scrolls
                 val vScrollState = rememberScrollState()
                 var viewportHeightPx by remember { mutableIntStateOf(0) }
-                val verticalPaddingPx = with(density) { 10.dp.toPx() }
+                var innerContainerHeightPx by remember { mutableIntStateOf(0) }
+                val topPaddingPx = with(density) { 8.dp.toPx() }
+                val bottomPaddingPx = with(density) { 14.dp.toPx() }
 
-                LaunchedEffect(state.selection, displayText.length, textLayout, viewportHeightPx) {
+                LaunchedEffect(
+                    state.selection,
+                    displayText.length,
+                    textLayout,
+                    viewportHeightPx,
+                    innerContainerHeightPx,
+                    vScrollState.maxValue,
+                ) {
                     val layout = textLayout ?: return@LaunchedEffect
                     if (viewportHeightPx <= 0) return@LaunchedEffect
                     val cursorPos = state.selection.min.coerceIn(0, layout.layoutInput.text.length)
                     val rect = layout.getCursorRect(cursorPos)
-                    val cursorTop = rect.top + verticalPaddingPx
-                    val cursorBottom = rect.bottom + verticalPaddingPx
+                    val topOffsetPx = (innerContainerHeightPx - layout.size.height).coerceAtLeast(0).toFloat()
+                    val cursorTop = topPaddingPx + topOffsetPx + rect.top
+                    val cursorBottom = topPaddingPx + topOffsetPx + rect.bottom
                     val visibleTop = vScrollState.value.toFloat()
                     val visibleBottom = visibleTop + viewportHeightPx
-                    val edgeMargin = with(density) { 12.dp.toPx() }
                     when {
-                        cursorBottom + edgeMargin > visibleBottom -> {
-                            val target = (cursorBottom + edgeMargin - viewportHeightPx).roundToInt()
+                        cursorBottom + bottomPaddingPx > visibleBottom -> {
+                            val target = (cursorBottom + bottomPaddingPx - viewportHeightPx).roundToInt()
                                 .coerceIn(0, vScrollState.maxValue)
                             vScrollState.scrollTo(target)
                         }
-                        cursorTop - edgeMargin < visibleTop -> {
-                            val target = (cursorTop - edgeMargin).roundToInt()
+                        cursorTop - topPaddingPx < visibleTop -> {
+                            val target = (cursorTop - topPaddingPx).roundToInt()
                                 .coerceIn(0, vScrollState.maxValue)
                             vScrollState.scrollTo(target)
                         }
@@ -567,40 +583,51 @@ private fun TextInputEditorLayout(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = (minHeightDp - 22.dp).coerceAtLeast(48.dp))
+                                .onSizeChanged { innerContainerHeightPx = it.height }
                                 .then(
                                     when (input) {
                                         is EditorInput.ReopenExternal -> Modifier.lightClickable(onClick = input.onTap)
                                         is EditorInput.Embedded -> Modifier.pointerInput(Unit) {
                                             detectTapGestures { offset ->
                                                 textLayout?.let { layout ->
+                                                    val topOffsetPx = (innerContainerHeightPx - layout.size.height)
+                                                        .coerceAtLeast(0)
+                                                        .toFloat()
+                                                    val adjusted = Offset(
+                                                        x = offset.x,
+                                                        y = (offset.y - topOffsetPx).coerceAtLeast(0f),
+                                                    )
                                                     state.edit {
-                                                        selection = TextRange(layout.getOffsetForPosition(offset))
+                                                        selection = TextRange(layout.getOffsetForPosition(adjusted))
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 ),
+                            contentAlignment = Alignment.BottomStart,
                         ) {
-                            BasicText(
-                                text = displayText,
-                                style = inputStyle,
-                                onTextLayout = { textLayout = it },
-                                maxLines = Int.MAX_VALUE,
-                                softWrap = true,
-                                overflow = TextOverflow.Clip,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (input is EditorInput.Embedded) textLayout?.let { layout ->
-                                val cursorPos = state.selection.min.coerceIn(0, layout.layoutInput.text.length)
-                                val rect = layout.getCursorRect(cursorPos)
-                                Box(
-                                    modifier = Modifier
-                                        .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
-                                        .width(2.dp)
-                                        .height(with(density) { rect.height.toDp() })
-                                        .background(colors.content),
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                BasicText(
+                                    text = displayText,
+                                    style = inputStyle,
+                                    onTextLayout = { textLayout = it },
+                                    maxLines = Int.MAX_VALUE,
+                                    softWrap = true,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
+                                if (input is EditorInput.Embedded) textLayout?.let { layout ->
+                                    val cursorPos = state.selection.min.coerceIn(0, layout.layoutInput.text.length)
+                                    val rect = layout.getCursorRect(cursorPos)
+                                    Box(
+                                        modifier = Modifier
+                                            .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+                                            .width(2.dp)
+                                            .height(with(density) { rect.height.toDp() })
+                                            .background(colors.content),
+                                    )
+                                }
                             }
                         }
                     }
