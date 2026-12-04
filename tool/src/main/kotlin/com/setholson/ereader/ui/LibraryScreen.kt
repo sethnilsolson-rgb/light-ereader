@@ -207,6 +207,23 @@ class LibraryScreen(
     override val viewModelClass: Class<LibraryViewModel>
         get() = LibraryViewModel::class.java
 
+    private val isForegroundFlow = MutableStateFlow(true)
+
+    override fun willShow() {
+        super.willShow()
+        isForegroundFlow.value = true
+    }
+
+    override fun willHide() {
+        isForegroundFlow.value = false
+        super.willHide()
+    }
+
+    override fun onAppPause() {
+        isForegroundFlow.value = false
+        super.onAppPause()
+    }
+
     override fun createViewModel() = LibraryViewModel(repository)
 
     private fun openBook(book: LibraryBook, startPosition: Int? = null) {
@@ -240,6 +257,7 @@ class LibraryScreen(
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val isForeground by isForegroundFlow.collectAsState()
         val books by viewModel.books.collectAsState()
         val continueBook by viewModel.continueBook.collectAsState()
         val bookmarkCount by viewModel.bookmarkCount.collectAsState()
@@ -288,6 +306,7 @@ class LibraryScreen(
                                 })
                             },
                         ),
+                        isForeground = isForeground,
                         modifier = Modifier.padding(bottom = 4.dp),
                     )
 
@@ -754,8 +773,25 @@ class AllBooksScreen(
         filesDir = lightContext.filesDir,
     )
 
+    private val isForegroundFlow = MutableStateFlow(true)
+
     override val viewModelClass: Class<LibraryViewModel>
         get() = LibraryViewModel::class.java
+
+    override fun willShow() {
+        super.willShow()
+        isForegroundFlow.value = true
+    }
+
+    override fun willHide() {
+        isForegroundFlow.value = false
+        super.willHide()
+    }
+
+    override fun onAppPause() {
+        isForegroundFlow.value = false
+        super.onAppPause()
+    }
 
     override fun createViewModel() = LibraryViewModel(repository)
 
@@ -784,6 +820,7 @@ class AllBooksScreen(
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val isForeground by isForegroundFlow.collectAsState()
         val books by viewModel.books.collectAsState()
         val isScanning by viewModel.isScanning.collectAsState()
         val userBooks = books.filter { !it.isBuiltIn }
@@ -815,6 +852,7 @@ class AllBooksScreen(
                                 })
                             },
                         ),
+                        isForeground = isForeground,
                         modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
                     )
 

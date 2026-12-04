@@ -202,14 +202,32 @@ class SettingsScreen(
         filesDir = lightContext.filesDir,
     )
 
+    private val isForegroundFlow = MutableStateFlow(true)
+
     override val viewModelClass: Class<SettingsViewModel>
         get() = SettingsViewModel::class.java
+
+    override fun willShow() {
+        super.willShow()
+        isForegroundFlow.value = true
+    }
+
+    override fun willHide() {
+        isForegroundFlow.value = false
+        super.willHide()
+    }
+
+    override fun onAppPause() {
+        isForegroundFlow.value = false
+        super.onAppPause()
+    }
 
     override fun createViewModel() = SettingsViewModel(repository)
 
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val isForeground by isForegroundFlow.collectAsState()
         val pdfDarkInvert by viewModel.pdfDarkInvert.collectAsState()
         val pageMode by viewModel.pageMode.collectAsState()
         val dictCounts by viewModel.dictCounts.collectAsState()
@@ -236,6 +254,7 @@ class SettingsScreen(
                             onClick = { goBack() },
                         ),
                         center = LightTopBarCenter.Text("Settings"),
+                        isForeground = isForeground,
                         modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
                     )
 

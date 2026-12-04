@@ -208,9 +208,27 @@ class BookmarksScreen(
         }
     }
 
+    private val isForegroundFlow = MutableStateFlow(true)
+
+    override fun willShow() {
+        super.willShow()
+        isForegroundFlow.value = true
+    }
+
+    override fun willHide() {
+        isForegroundFlow.value = false
+        super.willHide()
+    }
+
+    override fun onAppPause() {
+        isForegroundFlow.value = false
+        super.onAppPause()
+    }
+
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val isForeground by isForegroundFlow.collectAsState()
         val bookmarks by viewModel.bookmarks.collectAsState()
         val notes by viewModel.notes.collectAsState()
         val keyboardOptionsFlow = rememberKeyboardOptions()
@@ -294,6 +312,7 @@ class BookmarksScreen(
                             onClick = { navigateUp() },
                         ),
                         center = LightTopBarCenter.Text(topTitle),
+                        isForeground = isForeground,
                         modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
                     )
 

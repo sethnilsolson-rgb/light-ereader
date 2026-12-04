@@ -30,6 +30,7 @@ import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class TocScreen(
     sealedActivity: SealedLightActivity,
@@ -38,9 +39,27 @@ class TocScreen(
     private val currentChapterIndex: Int,
 ) : SimpleLightScreen<Int>(sealedActivity) {
 
+    private val isForegroundFlow = MutableStateFlow(true)
+
+    override fun willShow() {
+        super.willShow()
+        isForegroundFlow.value = true
+    }
+
+    override fun willHide() {
+        isForegroundFlow.value = false
+        super.willHide()
+    }
+
+    override fun onAppPause() {
+        isForegroundFlow.value = false
+        super.onAppPause()
+    }
+
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val isForeground by isForegroundFlow.collectAsState()
 
         LightTheme(colors = themeColors) {
             Box(
@@ -56,6 +75,7 @@ class TocScreen(
                             onClick = { goBack() },
                         ),
                         center = LightTopBarCenter.Text("Contents"),
+                        isForeground = isForeground,
                         modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
                     )
 
