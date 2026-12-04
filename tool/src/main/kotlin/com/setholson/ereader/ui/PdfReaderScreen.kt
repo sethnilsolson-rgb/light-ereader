@@ -104,6 +104,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -156,6 +157,9 @@ class PdfReaderViewModel(
 
     private val _targetScrollPermille = MutableStateFlow(0)
     val targetScrollPermille: StateFlow<Int> = _targetScrollPermille.asStateFlow()
+
+    private val _targetScrollPx = MutableStateFlow<Int?>(null)
+    val targetScrollPx: StateFlow<Int?> = _targetScrollPx.asStateFlow()
 
     private val _scrollRequestToken = MutableStateFlow(0L)
     val scrollRequestToken: StateFlow<Long> = _scrollRequestToken.asStateFlow()
@@ -240,6 +244,7 @@ class PdfReaderViewModel(
 
     private val recentScrollPositions = mutableMapOf<Int, Pair<Int, Long>>()
     private var liveScrollPermille: Int = 0
+    private var liveScrollPx: Int? = null
     private var hasInitialized = false
     private var lastRenderedPageIndex = -1
     private var lastRenderedRotation = -1
@@ -251,6 +256,16 @@ class PdfReaderViewModel(
     private var extractionCancelled = AtomicBoolean(false)
     private var lookupJob: Job? = null
     private var scrollSaveJob: Job? = null
+
+    private fun armReturnScrollRestore() {
+        if (!_isTextMode.value) return
+        val exactPx = liveScrollPx
+        if (liveScrollPermille > 0 || (exactPx != null && exactPx > 0)) {
+            _targetScrollPermille.value = liveScrollPermille
+            _targetScrollPx.value = exactPx
+            _scrollRequestToken.value = _scrollRequestToken.value + 1L
+        }
+    }
 
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
@@ -296,7 +311,9 @@ class PdfReaderViewModel(
                     } else {
                         _pageIndex.value = startPage
                         liveScrollPermille = startPermille
+                        liveScrollPx = null
                         _targetScrollPermille.value = startPermille
+                        _targetScrollPx.value = null
                         _isLoading.value = false
                         enterTextMode(
                             forceReextract = true,
@@ -308,12 +325,15 @@ class PdfReaderViewModel(
                 }
                 openPage(startPage)
             }
+        } else {
+            armReturnScrollRestore()
         }
     }
 
-    fun onTextScrollChanged(scrollPermille: Int) {
+    fun onTextScrollChanged(scrollPermille: Int, scrollPx: Int? = null) {
         val clamped = scrollPermille.coerceIn(0, 1000)
         liveScrollPermille = clamped
+        liveScrollPx = scrollPx?.coerceAtLeast(0)
         scrollSaveJob?.cancel()
         scrollSaveJob = viewModelScope.launch {
             delay(900L)
@@ -378,7 +398,9 @@ class PdfReaderViewModel(
         _pageIndex.value = safeIndex
         _pageCount.value = total
         liveScrollPermille = resolvedPermille
+        liveScrollPx = null
         _targetScrollPermille.value = resolvedPermille
+        _targetScrollPx.value = null
         _scrollRequestToken.value = _scrollRequestToken.value + 1L
         _errorText.value = null
         dismissLookup()
@@ -421,7 +443,9 @@ class PdfReaderViewModel(
                 _pageIndex.value = safeIndex
                 _pageCount.value = page.pageCount
                 liveScrollPermille = 0
+                liveScrollPx = null
                 _targetScrollPermille.value = 0
+                _targetScrollPx.value = null
                 observeBookmarksAndSaveProgress(safeIndex, page.pageCount, 0)
             }.onFailure { err ->
                 _errorText.value = err.message ?: "Unable to render PDF page."
@@ -630,7 +654,9 @@ class PdfReaderViewModel(
         _fontSize.value = next
         if (_pageMode.value == ReaderPageMode.SCROLL) {
             liveScrollPermille = clamped
+            liveScrollPx = null
             _targetScrollPermille.value = clamped
+            _targetScrollPx.value = null
             _scrollRequestToken.value = _scrollRequestToken.value + 1L
         }
         viewModelScope.launch {
@@ -643,7 +669,9 @@ class PdfReaderViewModel(
         val next = _pageMode.value.toggle()
         _pageMode.value = next
         liveScrollPermille = clamped
+        liveScrollPx = null
         _targetScrollPermille.value = clamped
+        _targetScrollPx.value = null
         _scrollRequestToken.value = _scrollRequestToken.value + 1L
         viewModelScope.launch {
             repository.setPageMode(next)
@@ -794,6 +822,7 @@ class PdfReaderViewModel(
         val trimmed = rawText.trim()
         val now = System.currentTimeMillis()
         _composingNote.value = null
+        armReturnScrollRestore()
 
         viewModelScope.launch {
             val existing = composing.existingNote
@@ -827,6 +856,7 @@ class PdfReaderViewModel(
     fun deleteComposingNote() {
         val existing = _composingNote.value?.existingNote
         _composingNote.value = null
+        armReturnScrollRestore()
         if (existing != null) {
             viewModelScope.launch { repository.deleteNote(existing) }
         }
@@ -834,6 +864,7 @@ class PdfReaderViewModel(
 
     fun dismissNoteComposer() {
         _composingNote.value = null
+        armReturnScrollRestore()
     }
 }
 
@@ -899,6 +930,7 @@ class PdfReaderScreen(
         val pageIndex by viewModel.pageIndex.collectAsState()
         val pageCount by viewModel.pageCount.collectAsState()
         val targetScrollPermille by viewModel.targetScrollPermille.collectAsState()
+        val targetScrollPx by viewModel.targetScrollPx.collectAsState()
         val scrollRequestToken by viewModel.scrollRequestToken.collectAsState()
         val renderedPage by viewModel.renderedPage.collectAsState()
         val crispTile by viewModel.crispTile.collectAsState()
@@ -1012,23 +1044,41 @@ class PdfReaderScreen(
             }
         }
 
-        // Restore exact scroll target in PDF Text SCROLL mode (only on explicit navigation / font change / mode switch, never Full-Screen toggle)
+        var appliedScrollRequestToken by remember(pageIndex, isTextMode) { mutableLongStateOf(-1L) }
+
+        // Restore exact scroll target in PDF Text SCROLL mode (only on explicit navigation / font change / mode switch / return from editText, never Full-Screen toggle)
         LaunchedEffect(pageIndex, scrollRequestToken, isTextMode, pageMode, textPage != null) {
             if (!isTextMode || pageMode != ReaderPageMode.SCROLL || textPage == null) return@LaunchedEffect
             val target = targetScrollPermille
-            if (target <= 0) {
+            val exactPx = targetScrollPx
+            if ((exactPx == null || exactPx <= 0) && target <= 0) {
                 textScrollState.scrollTo(0)
+                appliedScrollRequestToken = scrollRequestToken
             } else {
                 withFrameNanos { }
-                val maxVal = if (textScrollState.maxValue > 0) {
+                val desiredMinMax = exactPx ?: 1
+                val maxVal = if (textScrollState.maxValue >= desiredMinMax && textScrollState.maxValue > 0) {
                     textScrollState.maxValue
                 } else {
-                    withTimeoutOrNull(800L) {
+                    withTimeoutOrNull(1200L) {
+                        snapshotFlow { textScrollState.maxValue }.first { it >= desiredMinMax && it > 0 }
+                    } ?: withTimeoutOrNull(800L) {
                         snapshotFlow { textScrollState.maxValue }.first { it > 0 }
                     } ?: textScrollState.maxValue
                 }
-                val targetPx = ((target / 1000f) * maxVal).roundToInt().coerceIn(0, maxVal)
-                textScrollState.scrollTo(targetPx)
+                if (maxVal > 0) {
+                    val targetPx = exactPx?.coerceIn(0, maxVal)
+                        ?: ((target / 1000f) * maxVal).roundToInt().coerceIn(0, maxVal)
+                    textScrollState.scrollTo(targetPx)
+                    withFrameNanos { }
+                    val settledMax = textScrollState.maxValue
+                    if (settledMax > maxVal) {
+                        val settledTargetPx = exactPx?.coerceIn(0, settledMax)
+                            ?: ((target / 1000f) * settledMax).roundToInt().coerceIn(0, settledMax)
+                        textScrollState.scrollTo(settledTargetPx)
+                    }
+                }
+                appliedScrollRequestToken = scrollRequestToken
             }
         }
 
@@ -1050,13 +1100,23 @@ class PdfReaderScreen(
             viewModel.onTextScrollChanged(pagedPages[resolved].permilleStart)
         }
 
-        // Persist scroll position in PDF Text SCROLL mode
+        // Persist scroll position in PDF Text SCROLL mode (only after content is measured and pending restore has applied)
         LaunchedEffect(pageIndex, isTextMode, pageMode, textScrollState) {
             if (!isTextMode || pageMode != ReaderPageMode.SCROLL) return@LaunchedEffect
-            snapshotFlow { readScrollModePermille() }
+            snapshotFlow {
+                val max = textScrollState.maxValue
+                if (max <= 0 || appliedScrollRequestToken != scrollRequestToken) {
+                    null
+                } else {
+                    val px = textScrollState.value
+                    val permille = ((px.toFloat() / max.toFloat()) * 1000f).roundToInt().coerceIn(0, 1000)
+                    permille to px
+                }
+            }
+                .filterNotNull()
                 .distinctUntilChanged()
-                .collect { permille ->
-                    viewModel.onTextScrollChanged(permille)
+                .collect { (permille, px) ->
+                    viewModel.onTextScrollChanged(permille, px)
                 }
         }
 

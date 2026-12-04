@@ -92,6 +92,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -131,6 +132,9 @@ class TextReaderViewModel(
 
     private val _targetScrollPermille = MutableStateFlow(0)
     val targetScrollPermille: StateFlow<Int> = _targetScrollPermille.asStateFlow()
+
+    private val _targetScrollPx = MutableStateFlow<Int?>(null)
+    val targetScrollPx: StateFlow<Int?> = _targetScrollPx.asStateFlow()
 
     private val _scrollRequestToken = MutableStateFlow(0L)
     val scrollRequestToken: StateFlow<Long> = _scrollRequestToken.asStateFlow()
@@ -185,11 +189,21 @@ class TextReaderViewModel(
     // In-memory brief scroll cache: chapterIndex -> (scrollPermille, savedAtMs)
     private val recentScrollPositions = mutableMapOf<Int, Pair<Int, Long>>()
     private var liveScrollPermille: Int = 0
+    private var liveScrollPx: Int? = null
     private var hasInitialized = false
     private var bookmarkJob: Job? = null
     private var notesJob: Job? = null
     private var lookupJob: Job? = null
     private var scrollSaveJob: Job? = null
+
+    private fun armReturnScrollRestore() {
+        val exactPx = liveScrollPx
+        if (liveScrollPermille > 0 || (exactPx != null && exactPx > 0)) {
+            _targetScrollPermille.value = liveScrollPermille
+            _targetScrollPx.value = exactPx
+            _scrollRequestToken.value = _scrollRequestToken.value + 1L
+        }
+    }
 
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
@@ -203,6 +217,8 @@ class TextReaderViewModel(
         if (!hasInitialized) {
             hasInitialized = true
             loadBook()
+        } else {
+            armReturnScrollRestore()
         }
     }
 
@@ -230,9 +246,10 @@ class TextReaderViewModel(
         }
     }
 
-    fun onScrollChanged(scrollPermille: Int) {
+    fun onScrollChanged(scrollPermille: Int, scrollPx: Int? = null) {
         val clamped = scrollPermille.coerceIn(0, 1000)
         liveScrollPermille = clamped
+        liveScrollPx = scrollPx?.coerceAtLeast(0)
         scrollSaveJob?.cancel()
         scrollSaveJob = viewModelScope.launch {
             delay(900L)
@@ -271,7 +288,9 @@ class TextReaderViewModel(
 
         _chapterIndex.value = safeIdx
         liveScrollPermille = resolvedPermille
+        liveScrollPx = null
         _targetScrollPermille.value = resolvedPermille
+        _targetScrollPx.value = null
         _scrollRequestToken.value = _scrollRequestToken.value + 1L
         dismissLookup()
         cancelNoteWordSelection()
@@ -356,7 +375,9 @@ class TextReaderViewModel(
         _fontSize.value = next
         if (_pageMode.value == ReaderPageMode.SCROLL) {
             liveScrollPermille = clamped
+            liveScrollPx = null
             _targetScrollPermille.value = clamped
+            _targetScrollPx.value = null
             _scrollRequestToken.value = _scrollRequestToken.value + 1L
         }
         viewModelScope.launch {
@@ -369,7 +390,9 @@ class TextReaderViewModel(
         val next = _pageMode.value.toggle()
         _pageMode.value = next
         liveScrollPermille = clamped
+        liveScrollPx = null
         _targetScrollPermille.value = clamped
+        _targetScrollPx.value = null
         _scrollRequestToken.value = _scrollRequestToken.value + 1L
         viewModelScope.launch {
             repository.setPageMode(next)
@@ -486,6 +509,7 @@ class TextReaderViewModel(
         val trimmed = rawText.trim()
         val now = System.currentTimeMillis()
         _composingNote.value = null
+        armReturnScrollRestore()
 
         viewModelScope.launch {
             val existing = composing.existingNote
@@ -519,6 +543,7 @@ class TextReaderViewModel(
     fun deleteComposingNote() {
         val existing = _composingNote.value?.existingNote
         _composingNote.value = null
+        armReturnScrollRestore()
         if (existing != null) {
             viewModelScope.launch { repository.deleteNote(existing) }
         }
@@ -526,6 +551,7 @@ class TextReaderViewModel(
 
     fun dismissNoteComposer() {
         _composingNote.value = null
+        armReturnScrollRestore()
     }
 }
 
@@ -589,6 +615,7 @@ class TextReaderScreen(
         val book by viewModel.book.collectAsState()
         val chapterIndex by viewModel.chapterIndex.collectAsState()
         val targetScrollPermille by viewModel.targetScrollPermille.collectAsState()
+        val targetScrollPx by viewModel.targetScrollPx.collectAsState()
         val scrollRequestToken by viewModel.scrollRequestToken.collectAsState()
         val isLoading by viewModel.isLoading.collectAsState()
         val errorText by viewModel.errorText.collectAsState()
@@ -683,23 +710,41 @@ class TextReaderScreen(
             }
         }
 
-        // Restore exact scroll target in SCROLL mode (only on explicit navigation / font change / mode switch, never Full-Screen toggle)
+        var appliedScrollRequestToken by remember(chapterIndex) { mutableLongStateOf(-1L) }
+
+        // Restore exact scroll target in SCROLL mode (only on explicit navigation / font change / mode switch / return from editText, never Full-Screen toggle)
         LaunchedEffect(chapterIndex, scrollRequestToken, pageMode, currentChapter != null) {
             if (pageMode != ReaderPageMode.SCROLL || currentChapter == null) return@LaunchedEffect
             val target = targetScrollPermille
-            if (target <= 0) {
+            val exactPx = targetScrollPx
+            if ((exactPx == null || exactPx <= 0) && target <= 0) {
                 scrollState.scrollTo(0)
+                appliedScrollRequestToken = scrollRequestToken
             } else {
                 withFrameNanos { }
-                val maxVal = if (scrollState.maxValue > 0) {
+                val desiredMinMax = exactPx ?: 1
+                val maxVal = if (scrollState.maxValue >= desiredMinMax && scrollState.maxValue > 0) {
                     scrollState.maxValue
                 } else {
-                    withTimeoutOrNull(800L) {
+                    withTimeoutOrNull(1200L) {
+                        snapshotFlow { scrollState.maxValue }.first { it >= desiredMinMax && it > 0 }
+                    } ?: withTimeoutOrNull(800L) {
                         snapshotFlow { scrollState.maxValue }.first { it > 0 }
                     } ?: scrollState.maxValue
                 }
-                val targetPx = ((target / 1000f) * maxVal).roundToInt().coerceIn(0, maxVal)
-                scrollState.scrollTo(targetPx)
+                if (maxVal > 0) {
+                    val targetPx = exactPx?.coerceIn(0, maxVal)
+                        ?: ((target / 1000f) * maxVal).roundToInt().coerceIn(0, maxVal)
+                    scrollState.scrollTo(targetPx)
+                    withFrameNanos { }
+                    val settledMax = scrollState.maxValue
+                    if (settledMax > maxVal) {
+                        val settledTargetPx = exactPx?.coerceIn(0, settledMax)
+                            ?: ((target / 1000f) * settledMax).roundToInt().coerceIn(0, settledMax)
+                        scrollState.scrollTo(settledTargetPx)
+                    }
+                }
+                appliedScrollRequestToken = scrollRequestToken
             }
         }
 
@@ -721,13 +766,23 @@ class TextReaderScreen(
             viewModel.onScrollChanged(pages[resolved].permilleStart)
         }
 
-        // Report scroll updates in SCROLL mode
+        // Report scroll updates in SCROLL mode (only after content is measured and pending restore has applied)
         LaunchedEffect(chapterIndex, pageMode, scrollState) {
             if (pageMode != ReaderPageMode.SCROLL) return@LaunchedEffect
-            snapshotFlow { readScrollModePermille() }
+            snapshotFlow {
+                val max = scrollState.maxValue
+                if (max <= 0 || appliedScrollRequestToken != scrollRequestToken) {
+                    null
+                } else {
+                    val px = scrollState.value
+                    val permille = ((px.toFloat() / max.toFloat()) * 1000f).roundToInt().coerceIn(0, 1000)
+                    permille to px
+                }
+            }
+                .filterNotNull()
                 .distinctUntilChanged()
-                .collect { permille ->
-                    viewModel.onScrollChanged(permille)
+                .collect { (permille, px) ->
+                    viewModel.onScrollChanged(permille, px)
                 }
         }
 
