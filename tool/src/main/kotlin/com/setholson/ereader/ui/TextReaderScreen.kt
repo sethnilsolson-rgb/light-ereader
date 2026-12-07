@@ -1,8 +1,10 @@
 package com.setholson.ereader.ui
 
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,6 +90,7 @@ import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -157,6 +160,9 @@ class TextReaderViewModel(
     private val _isFullScreen = MutableStateFlow(false)
     val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
 
+    private val _wheelControlsEnabled = MutableStateFlow(true)
+    val wheelControlsEnabled: StateFlow<Boolean> = _wheelControlsEnabled.asStateFlow()
+
     private val _progressMode = MutableStateFlow(ReaderProgressMode.BOOK)
     val progressMode: StateFlow<ReaderProgressMode> = _progressMode.asStateFlow()
 
@@ -212,6 +218,7 @@ class TextReaderViewModel(
             _pageMode.value = repository.getPageModeSync()
             _progressMode.value = repository.getProgressModeSync()
             _lookupEnabled.value = repository.isAnyDictionaryReadySync()
+            _wheelControlsEnabled.value = repository.getWheelControlsEnabledSync()
         }
 
         if (!hasInitialized) {
@@ -403,6 +410,14 @@ class TextReaderViewModel(
         _isFullScreen.value = !_isFullScreen.value
     }
 
+    fun toggleWheelControls() {
+        val next = !_wheelControlsEnabled.value
+        _wheelControlsEnabled.value = next
+        viewModelScope.launch {
+            repository.setWheelControlsEnabled(next)
+        }
+    }
+
     fun cycleProgressMode() {
         val next = _progressMode.value.next()
         _progressMode.value = next
@@ -565,6 +580,59 @@ class TextReaderScreen(
 
     private val vibrator = sealedActivity.vibrator
     private val isForegroundFlow = MutableStateFlow(true)
+    private val wheelActions = MutableSharedFlow<EReaderWheelAction>(extraBufferCapacity = 16)
+
+    @Volatile
+    private var wheelEnabledSnapshot = true
+
+    @Volatile
+    private var isPagedModeSnapshot = false
+
+    @Volatile
+    private var wheelOverlayBlockedSnapshot = false
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val action = resolveEReaderWheelAction(
+            keyCode = keyCode,
+            wheelEnabled = wheelEnabledSnapshot,
+            isPagedLikeMode = isPagedModeSnapshot,
+            overlayBlocked = wheelOverlayBlockedSnapshot,
+        )
+        if (action != EReaderWheelAction.NONE) {
+            wheelActions.tryEmit(action)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean {
+        val action = resolveEReaderWheelAction(
+            keyCode = keyCode,
+            wheelEnabled = wheelEnabledSnapshot,
+            isPagedLikeMode = isPagedModeSnapshot,
+            overlayBlocked = wheelOverlayBlockedSnapshot,
+        )
+        if (action != EReaderWheelAction.NONE) {
+            repeat(repeatCount.coerceAtLeast(1)) {
+                wheelActions.tryEmit(action)
+            }
+            return true
+        }
+        return super.onKeyMultiple(keyCode, repeatCount, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        val action = resolveEReaderWheelAction(
+            keyCode = keyCode,
+            wheelEnabled = wheelEnabledSnapshot,
+            isPagedLikeMode = isPagedModeSnapshot,
+            overlayBlocked = wheelOverlayBlockedSnapshot,
+        )
+        if (action != EReaderWheelAction.NONE) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
 
     override fun willShow() {
         super.willShow()
@@ -628,6 +696,7 @@ class TextReaderScreen(
         val fontSize by viewModel.fontSize.collectAsState()
         val pageMode by viewModel.pageMode.collectAsState()
         val isFullScreen by viewModel.isFullScreen.collectAsState()
+        val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val progressMode by viewModel.progressMode.collectAsState()
         val lookupEnabled by viewModel.lookupEnabled.collectAsState()
         val isLookingUp by viewModel.isLookingUp.collectAsState()
@@ -847,6 +916,46 @@ class TextReaderScreen(
 
         val haptics = LocalHapticFeedback.current
         val isOverlayOpen = heldWord != null || isLookingUp || lookupResult != null
+        var showFullScreenHud by remember { mutableStateOf(false) }
+
+        LaunchedEffect(isFullScreen, isOverlayOpen, isSelectingNoteWords, composingNote) {
+            if (!isFullScreen || isOverlayOpen || isSelectingNoteWords || composingNote != null) {
+                showFullScreenHud = false
+            }
+        }
+
+        LaunchedEffect(wheelControlsEnabled, pageMode, isOverlayOpen, isSelectingNoteWords, composingNote) {
+            wheelEnabledSnapshot = wheelControlsEnabled
+            isPagedModeSnapshot = pageMode == ReaderPageMode.PAGED
+            wheelOverlayBlockedSnapshot = isOverlayOpen || isSelectingNoteWords || composingNote != null
+        }
+
+        val currentTurnNext by rememberUpdatedState(::turnNextPageOrChapter)
+        val currentPageMode by rememberUpdatedState(pageMode)
+        val wheelScrollStepPx = with(density) { 88.dp.toPx() }
+        LaunchedEffect(Unit) {
+            wheelActions.collect { action ->
+                when (action) {
+                    EReaderWheelAction.NEXT_PAGE -> {
+                        if (currentPageMode == ReaderPageMode.PAGED) {
+                            currentTurnNext()
+                            runCatching { vibrator.click() }
+                        }
+                    }
+                    EReaderWheelAction.SCROLL_UP -> {
+                        if (currentPageMode == ReaderPageMode.SCROLL) {
+                            scrollState.scrollBy(-wheelScrollStepPx)
+                        }
+                    }
+                    EReaderWheelAction.SCROLL_DOWN -> {
+                        if (currentPageMode == ReaderPageMode.SCROLL) {
+                            scrollState.scrollBy(wheelScrollStepPx)
+                        }
+                    }
+                    EReaderWheelAction.NONE -> Unit
+                }
+            }
+        }
 
         LaunchedEffect(composingNote) {
             val activeComposing = composingNote ?: return@LaunchedEffect
@@ -1042,9 +1151,14 @@ class TextReaderScreen(
                             .weight(1f)
                             .fillMaxWidth()
                             .onSizeChanged { viewportSize = it }
-                            .pointerInput(isOverlayOpen, isSelectingNoteWords) {
+                            .pointerInput(isOverlayOpen, isSelectingNoteWords, isFullScreen) {
                                 if (isOverlayOpen || isSelectingNoteWords) return@pointerInput
                                 detectTapGestures(
+                                    onTap = {
+                                        if (isFullScreen) {
+                                            showFullScreenHud = !showFullScreenHud
+                                        }
+                                    },
                                     onDoubleTap = {
                                         viewModel.toggleFullScreen()
                                     },
@@ -1142,6 +1256,11 @@ class TextReaderScreen(
                                                         onDoubleTap = {
                                                             viewModel.toggleFullScreen()
                                                         },
+                                                        onTap = {
+                                                            if (isFullScreen) {
+                                                                showFullScreenHud = !showFullScreenHud
+                                                            }
+                                                        },
                                                         modifier = Modifier.weight(1f),
                                                     )
                                                 }
@@ -1177,6 +1296,11 @@ class TextReaderScreen(
                                                     },
                                                     onDoubleTap = {
                                                         viewModel.toggleFullScreen()
+                                                    },
+                                                    onTap = {
+                                                        if (isFullScreen) {
+                                                            showFullScreenHud = !showFullScreenHud
+                                                        }
                                                     },
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -1261,6 +1385,11 @@ class TextReaderScreen(
                                                         onDoubleTap = {
                                                             viewModel.toggleFullScreen()
                                                         },
+                                                        onTap = {
+                                                            if (isFullScreen) {
+                                                                showFullScreenHud = !showFullScreenHud
+                                                            }
+                                                        },
                                                         modifier = Modifier.weight(1f),
                                                     )
                                                 }
@@ -1296,6 +1425,11 @@ class TextReaderScreen(
                                                     },
                                                     onDoubleTap = {
                                                         viewModel.toggleFullScreen()
+                                                    },
+                                                    onTap = {
+                                                        if (isFullScreen) {
+                                                            showFullScreenHud = !showFullScreenHud
+                                                        }
                                                     },
                                                     modifier = trackOffsetModifier
                                                         .fillMaxWidth()
@@ -1387,6 +1521,107 @@ class TextReaderScreen(
                             }
                         }
                     }
+                }
+
+                // Floating 1-Tap Full-Screen Quick HUD (zero text reflow)
+                if (isFullScreen && showFullScreenHud && !isOverlayOpen && !isSelectingNoteWords) {
+                    val activePermille = readActiveScrollPermille()
+                    val bookPct = if (totalChapters > 0) {
+                        (((chapterIndex.toFloat() + (activePermille / 1000f)) / totalChapters.toFloat()) * 100f)
+                            .roundToInt().coerceIn(0, 100)
+                    } else {
+                        0
+                    }
+                    val progressSummary = when {
+                        pageMode == ReaderPageMode.PAGED && pages.isNotEmpty() -> {
+                            val pagePart = "P. ${safePageIndex + 1}/${pages.size}"
+                            if (totalChapters > 1) {
+                                "Ch. ${chapterIndex + 1}/$totalChapters • $pagePart • $bookPct%"
+                            } else {
+                                "$pagePart • $bookPct%"
+                            }
+                        }
+                        totalChapters > 1 -> "Ch. ${chapterIndex + 1}/$totalChapters • $bookPct%"
+                        else -> "$bookPct% read"
+                    }
+                    val hudActions = buildList {
+                        add(
+                            FullScreenHudChipAction(
+                                label = pageMode.chipLabel,
+                                highlighted = pageMode == ReaderPageMode.PAGED,
+                                onClick = { viewModel.togglePageMode(readActiveScrollPermille()) },
+                            )
+                        )
+                        add(
+                            FullScreenHudChipAction(
+                                label = "Font ${fontSize.displayLabel}",
+                                onClick = { viewModel.cycleFontSize(readActiveScrollPermille()) },
+                            )
+                        )
+                        add(
+                            FullScreenHudChipAction(
+                                label = if (wheelControlsEnabled) "Wheel On" else "Wheel Off",
+                                highlighted = wheelControlsEnabled,
+                                onClick = { viewModel.toggleWheelControls() },
+                            )
+                        )
+                        add(
+                            FullScreenHudChipAction(
+                                label = if (isNearSavedBookmark) "★ Saved" else "☆ Mark",
+                                highlighted = isNearSavedBookmark,
+                                onClick = {
+                                    viewModel.toggleBookmarkAt(
+                                        scrollPermille = readActiveScrollPermille(),
+                                        visibleSnippet = findVisibleSnippet(),
+                                    )
+                                },
+                            )
+                        )
+                        if (totalChapters > 1) {
+                            add(
+                                FullScreenHudChipAction(
+                                    label = "Contents",
+                                    onClick = {
+                                        showFullScreenHud = false
+                                        val titles = book?.chapters?.map { it.title }.orEmpty()
+                                        navigateTo(
+                                            screenFactory = { act ->
+                                                TocScreen(
+                                                    sealedActivity = act,
+                                                    bookTitle = book?.title ?: "Contents",
+                                                    chapterTitles = titles,
+                                                    currentChapterIndex = chapterIndex,
+                                                )
+                                            },
+                                            resultCallback = { chosenIndex ->
+                                                viewModel.openChapter(chosenIndex)
+                                            },
+                                        )
+                                    },
+                                )
+                            )
+                        }
+                        add(
+                            FullScreenHudChipAction(
+                                label = "Settings",
+                                onClick = {
+                                    showFullScreenHud = false
+                                    navigateTo(screenFactory = { act -> SettingsScreen(act) })
+                                },
+                            )
+                        )
+                    }
+                    FullScreenQuickHud(
+                        title = currentChapter?.title ?: book?.title ?: "Reader",
+                        progressSummary = progressSummary,
+                        isForeground = isForeground,
+                        actions = hudActions,
+                        onExitFullScreen = {
+                            showFullScreenHud = false
+                            viewModel.toggleFullScreen()
+                        },
+                        onDismiss = { showFullScreenHud = false },
+                    )
                 }
 
                 // Multi-Dictionary Press-and-Hold + Add Note Overlay Card
@@ -1489,6 +1724,7 @@ internal fun LookupableReaderText(
     onTapChar: (Int) -> Unit,
     onLongPressChar: (Int) -> Unit,
     onDoubleTap: () -> Unit = {},
+    onTap: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val style = scaledReaderStyle(variant)
@@ -1496,6 +1732,7 @@ internal fun LookupableReaderText(
     val color = if (lighten) colors.contentSecondary else colors.content
     var layoutResult by remember(text, variant) { mutableStateOf<TextLayoutResult?>(null) }
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val currentOnSingleTap by rememberUpdatedState(onTap)
     val currentOnTap by rememberUpdatedState(onTapChar)
     val currentOnLongPress by rememberUpdatedState(onLongPressChar)
 
@@ -1520,6 +1757,7 @@ internal fun LookupableReaderText(
             )
         } else {
             detectTapGestures(
+                onTap = { currentOnSingleTap() },
                 onDoubleTap = { currentOnDoubleTap() },
                 onLongPress = { pos ->
                     layoutResult?.let { layout ->

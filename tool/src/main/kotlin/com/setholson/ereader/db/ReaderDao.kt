@@ -33,6 +33,9 @@ interface BookBookmarkDao {
     @Query("SELECT * FROM book_bookmarks ORDER BY createdAt DESC")
     fun getAllBookmarks(): Flow<List<BookBookmarkEntity>>
 
+    @Query("SELECT * FROM book_bookmarks ORDER BY createdAt DESC")
+    suspend fun getAllBookmarksSync(): List<BookBookmarkEntity>
+
     @Query("SELECT COUNT(*) FROM book_bookmarks")
     fun getBookmarkCount(): Flow<Int>
 
@@ -101,6 +104,9 @@ interface ReaderSettingDao {
 interface BookNoteDao {
     @Query("SELECT * FROM book_notes ORDER BY updatedAt DESC")
     fun getAllNotes(): Flow<List<BookNoteEntity>>
+
+    @Query("SELECT * FROM book_notes ORDER BY updatedAt DESC")
+    suspend fun getAllNotesSync(): List<BookNoteEntity>
 
     @Query("SELECT COUNT(*) FROM book_notes")
     fun getNoteCount(): Flow<Int>

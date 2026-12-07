@@ -1,6 +1,7 @@
 package com.setholson.ereader.ui
 
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,6 +102,7 @@ import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -216,6 +219,9 @@ class PdfReaderViewModel(
     private val _isFullScreen = MutableStateFlow(false)
     val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
 
+    private val _wheelControlsEnabled = MutableStateFlow(true)
+    val wheelControlsEnabled: StateFlow<Boolean> = _wheelControlsEnabled.asStateFlow()
+
     private val _pageNotes = MutableStateFlow<List<BookNoteEntity>>(emptyList())
     val pageNotes: StateFlow<List<BookNoteEntity>> = _pageNotes.asStateFlow()
 
@@ -274,6 +280,7 @@ class PdfReaderViewModel(
             _fontSize.value = repository.getFontSizeSync()
             _pageMode.value = repository.getPageModeSync()
             _lookupEnabled.value = repository.isAnyDictionaryReadySync()
+            _wheelControlsEnabled.value = repository.getWheelControlsEnabledSync()
         }
         if (!hasInitialized) {
             hasInitialized = true
@@ -682,6 +689,14 @@ class PdfReaderViewModel(
         _isFullScreen.value = !_isFullScreen.value
     }
 
+    fun toggleWheelControls() {
+        val next = !_wheelControlsEnabled.value
+        _wheelControlsEnabled.value = next
+        viewModelScope.launch {
+            repository.setWheelControlsEnabled(next)
+        }
+    }
+
     fun toggleProgressVisibility() {
         val next = if (_progressMode.value == ReaderProgressMode.HIDDEN) {
             ReaderProgressMode.BOOK
@@ -879,6 +894,59 @@ class PdfReaderScreen(
 
     private val vibrator = sealedActivity.vibrator
     private val isForegroundFlow = MutableStateFlow(true)
+    private val wheelActions = MutableSharedFlow<EReaderWheelAction>(extraBufferCapacity = 16)
+
+    @Volatile
+    private var wheelEnabledSnapshot = true
+
+    @Volatile
+    private var isPagedLikeModeSnapshot = true
+
+    @Volatile
+    private var wheelOverlayBlockedSnapshot = false
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val action = resolveEReaderWheelAction(
+            keyCode = keyCode,
+            wheelEnabled = wheelEnabledSnapshot,
+            isPagedLikeMode = isPagedLikeModeSnapshot,
+            overlayBlocked = wheelOverlayBlockedSnapshot,
+        )
+        if (action != EReaderWheelAction.NONE) {
+            wheelActions.tryEmit(action)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean {
+        val action = resolveEReaderWheelAction(
+            keyCode = keyCode,
+            wheelEnabled = wheelEnabledSnapshot,
+            isPagedLikeMode = isPagedLikeModeSnapshot,
+            overlayBlocked = wheelOverlayBlockedSnapshot,
+        )
+        if (action != EReaderWheelAction.NONE) {
+            repeat(repeatCount.coerceAtLeast(1)) {
+                wheelActions.tryEmit(action)
+            }
+            return true
+        }
+        return super.onKeyMultiple(keyCode, repeatCount, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        val action = resolveEReaderWheelAction(
+            keyCode = keyCode,
+            wheelEnabled = wheelEnabledSnapshot,
+            isPagedLikeMode = isPagedLikeModeSnapshot,
+            overlayBlocked = wheelOverlayBlockedSnapshot,
+        )
+        if (action != EReaderWheelAction.NONE) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
 
     override fun willShow() {
         super.willShow()
@@ -955,6 +1023,7 @@ class PdfReaderScreen(
         val fontSize by viewModel.fontSize.collectAsState()
         val pageMode by viewModel.pageMode.collectAsState()
         val isFullScreen by viewModel.isFullScreen.collectAsState()
+        val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val lookupEnabled by viewModel.lookupEnabled.collectAsState()
         val isLookingUp by viewModel.isLookingUp.collectAsState()
         val lookupResult by viewModel.lookupResult.collectAsState()
@@ -1285,7 +1354,60 @@ class PdfReaderScreen(
         }
 
         val isOverlayOpen = heldWord != null || isLookingUp || lookupResult != null
-        val hideChrome = isTextMode && isFullScreen && !isExtractingText && !isSelectingNoteWords
+        val hideChrome = isFullScreen && !isExtractingText && !isSelectingNoteWords
+        var showFullScreenHud by remember { mutableStateOf(false) }
+        val liveIsFullScreen = rememberUpdatedState(isFullScreen)
+
+        LaunchedEffect(isFullScreen, isOverlayOpen, isSelectingNoteWords, isExtractingText, composingNote) {
+            if (!isFullScreen || isOverlayOpen || isSelectingNoteWords || isExtractingText || composingNote != null) {
+                showFullScreenHud = false
+            }
+        }
+
+        LaunchedEffect(
+            wheelControlsEnabled,
+            isTextMode,
+            pageMode,
+            isOverlayOpen,
+            isSelectingNoteWords,
+            isExtractingText,
+            composingNote,
+        ) {
+            wheelEnabledSnapshot = wheelControlsEnabled
+            isPagedLikeModeSnapshot = !isTextMode || pageMode == ReaderPageMode.PAGED
+            wheelOverlayBlockedSnapshot = isOverlayOpen || isSelectingNoteWords || isExtractingText || composingNote != null
+        }
+
+        val currentIsTextMode by rememberUpdatedState(isTextMode)
+        val currentPageMode by rememberUpdatedState(pageMode)
+        val currentTurnNextInText by rememberUpdatedState(::turnNextInTextMode)
+        val wheelScrollStepPx = with(density) { 88.dp.toPx() }
+        LaunchedEffect(Unit) {
+            wheelActions.collect { action ->
+                when (action) {
+                    EReaderWheelAction.NEXT_PAGE -> {
+                        if (!currentIsTextMode) {
+                            viewModel.nextPage()
+                            runCatching { vibrator.click() }
+                        } else if (currentPageMode == ReaderPageMode.PAGED) {
+                            currentTurnNextInText()
+                            runCatching { vibrator.click() }
+                        }
+                    }
+                    EReaderWheelAction.SCROLL_UP -> {
+                        if (currentIsTextMode && currentPageMode == ReaderPageMode.SCROLL) {
+                            textScrollState.scrollBy(-wheelScrollStepPx)
+                        }
+                    }
+                    EReaderWheelAction.SCROLL_DOWN -> {
+                        if (currentIsTextMode && currentPageMode == ReaderPageMode.SCROLL) {
+                            textScrollState.scrollBy(wheelScrollStepPx)
+                        }
+                    }
+                    EReaderWheelAction.NONE -> Unit
+                }
+            }
+        }
 
         LaunchedEffect(composingNote) {
             val activeComposing = composingNote ?: return@LaunchedEffect
@@ -1464,6 +1586,12 @@ class PdfReaderScreen(
                                     label = "Inv",
                                     highlighted = invertColors,
                                     onClick = { viewModel.toggleInvert() },
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                PdfControlChip(
+                                    label = "Full",
+                                    highlighted = isFullScreen,
+                                    onClick = { viewModel.toggleFullScreen() },
                                 )
                             }
                         }
@@ -1644,9 +1772,14 @@ class PdfReaderScreen(
                                         onSwipeRight = { turnPrevInTextMode() },
                                         onSwipeLeft = { turnNextInTextMode() },
                                     )
-                                    .pointerInput(isOverlayOpen, isSelectingNoteWords) {
+                                    .pointerInput(isOverlayOpen, isSelectingNoteWords, isFullScreen) {
                                         if (isOverlayOpen || isSelectingNoteWords) return@pointerInput
                                         detectTapGestures(
+                                            onTap = {
+                                                if (isFullScreen) {
+                                                    showFullScreenHud = !showFullScreenHud
+                                                }
+                                            },
                                             onDoubleTap = {
                                                 viewModel.toggleFullScreen()
                                             },
@@ -1742,6 +1875,11 @@ class PdfReaderScreen(
                                                     onDoubleTap = {
                                                         viewModel.toggleFullScreen()
                                                     },
+                                                    onTap = {
+                                                        if (isFullScreen) {
+                                                            showFullScreenHud = !showFullScreenHud
+                                                        }
+                                                    },
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .padding(
@@ -1809,6 +1947,11 @@ class PdfReaderScreen(
                                                     onDoubleTap = {
                                                         viewModel.toggleFullScreen()
                                                     },
+                                                    onTap = {
+                                                        if (isFullScreen) {
+                                                            showFullScreenHud = !showFullScreenHud
+                                                        }
+                                                    },
                                                     modifier = trackOffsetModifier
                                                         .fillMaxWidth()
                                                         .padding(end = horizontalPadDp, top = 4.dp, bottom = 10.dp),
@@ -1833,6 +1976,11 @@ class PdfReaderScreen(
                                     .onSizeChanged { boxSize = it }
                                     .pointerInput(pageIndex) {
                                         detectTapGestures(
+                                            onTap = {
+                                                if (liveIsFullScreen.value) {
+                                                    showFullScreenHud = !showFullScreenHud
+                                                }
+                                            },
                                             onDoubleTap = { tapOffset ->
                                                 val curScale = liveScale.value
                                                 val fw = liveFitWidthScale.value
@@ -2069,6 +2217,115 @@ class PdfReaderScreen(
                             }
                         }
                     }
+                }
+
+                // Floating 1-Tap Full-Screen Quick HUD (zero layout reflow)
+                if (hideChrome && showFullScreenHud && !isOverlayOpen) {
+                    val activePermille = readActiveTextPermille()
+                    val pct = if (pageCount > 0) {
+                        if (isTextMode) {
+                            (((pageIndex.toFloat() + (activePermille / 1000f)) / pageCount) * 100f)
+                                .roundToInt().coerceIn(0, 100)
+                        } else {
+                            (((pageIndex + 1).toFloat() / pageCount) * 100f).toInt().coerceIn(1, 100)
+                        }
+                    } else {
+                        0
+                    }
+                    val progressSummary = if (isTextMode && pageMode == ReaderPageMode.PAGED && pagedPages.isNotEmpty()) {
+                        "P. ${pageIndex + 1}/$pageCount (${safeSubPageIndex + 1}/${pagedPages.size}) • $pct%"
+                    } else {
+                        "Page ${pageIndex + 1}/$pageCount • $pct%"
+                    }
+                    val hudActions = buildList {
+                        if (isTextMode) {
+                            add(
+                                FullScreenHudChipAction(
+                                    label = "Page View",
+                                    onClick = {
+                                        showFullScreenHud = false
+                                        viewModel.exitTextMode()
+                                    },
+                                )
+                            )
+                            add(
+                                FullScreenHudChipAction(
+                                    label = pageMode.chipLabel,
+                                    highlighted = pageMode == ReaderPageMode.PAGED,
+                                    onClick = { viewModel.togglePageMode(readActiveTextPermille()) },
+                                )
+                            )
+                            add(
+                                FullScreenHudChipAction(
+                                    label = "Font ${fontSize.displayLabel}",
+                                    onClick = { viewModel.cycleFontSize(readActiveTextPermille()) },
+                                )
+                            )
+                        } else {
+                            add(
+                                FullScreenHudChipAction(
+                                    label = "Text Mode",
+                                    onClick = {
+                                        showFullScreenHud = false
+                                        viewModel.enterTextMode()
+                                    },
+                                )
+                            )
+                            add(
+                                FullScreenHudChipAction(
+                                    label = if (invertColors) "Inv On" else "Inv Off",
+                                    highlighted = invertColors,
+                                    onClick = { viewModel.toggleInvert() },
+                                )
+                            )
+                            add(
+                                FullScreenHudChipAction(
+                                    label = if (rotationDegrees == 0) "↻" else "${rotationDegrees}°",
+                                    highlighted = rotationDegrees != 0,
+                                    onClick = { viewModel.rotateClockwise() },
+                                )
+                            )
+                        }
+                        add(
+                            FullScreenHudChipAction(
+                                label = if (wheelControlsEnabled) "Wheel On" else "Wheel Off",
+                                highlighted = wheelControlsEnabled,
+                                onClick = { viewModel.toggleWheelControls() },
+                            )
+                        )
+                        add(
+                            FullScreenHudChipAction(
+                                label = if (isNearSavedBookmark) "★ Saved" else "☆ Mark",
+                                highlighted = isNearSavedBookmark,
+                                onClick = {
+                                    viewModel.toggleBookmarkAt(
+                                        scrollPermille = readActiveTextPermille(),
+                                        visibleSnippet = findVisibleTextSnippet(),
+                                    )
+                                },
+                            )
+                        )
+                        add(
+                            FullScreenHudChipAction(
+                                label = "Settings",
+                                onClick = {
+                                    showFullScreenHud = false
+                                    navigateTo(screenFactory = { act -> SettingsScreen(act) })
+                                },
+                            )
+                        )
+                    }
+                    FullScreenQuickHud(
+                        title = bookTitle,
+                        progressSummary = progressSummary,
+                        isForeground = isForeground,
+                        actions = hudActions,
+                        onExitFullScreen = {
+                            showFullScreenHud = false
+                            viewModel.toggleFullScreen()
+                        },
+                        onDismiss = { showFullScreenHud = false },
+                    )
                 }
 
                 // Press-and-Hold Dictionary + Add Note Overlay Card (active in PDF Text Mode)

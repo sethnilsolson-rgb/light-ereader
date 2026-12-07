@@ -66,6 +66,9 @@ class SettingsViewModel(
     private val _pageMode = MutableStateFlow(ReaderPageMode.SCROLL)
     val pageMode: StateFlow<ReaderPageMode> = _pageMode.asStateFlow()
 
+    private val _wheelControlsEnabled = MutableStateFlow(true)
+    val wheelControlsEnabled: StateFlow<Boolean> = _wheelControlsEnabled.asStateFlow()
+
     private val _dictCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val dictCounts: StateFlow<Map<String, Int>> = _dictCounts.asStateFlow()
 
@@ -101,13 +104,15 @@ class SettingsViewModel(
                 repository.primaryDictIdFlow,
                 repository.onlineDictEnabledFlow,
                 repository.pageModeFlow,
-            ) { pdfInv, primaryId, onlineOn, mode ->
-                SettingsUiSnapshot(pdfInv, primaryId, onlineOn, mode)
+                repository.wheelControlsEnabledFlow,
+            ) { pdfInv, primaryId, onlineOn, mode, wheelOn ->
+                SettingsUiSnapshot(pdfInv, primaryId, onlineOn, mode, wheelOn)
             }.collect { snap ->
                 _pdfDarkInvert.value = snap.pdfDarkInvert
                 _primaryDictId.value = snap.primaryDictId
                 _onlineDictEnabled.value = snap.onlineDictEnabled
                 _pageMode.value = snap.pageMode
+                _wheelControlsEnabled.value = snap.wheelControlsEnabled
             }
         }
 
@@ -140,6 +145,14 @@ class SettingsViewModel(
         _pageMode.value = next
         viewModelScope.launch {
             repository.setPageMode(next)
+        }
+    }
+
+    fun toggleWheelControls() {
+        val next = !_wheelControlsEnabled.value
+        _wheelControlsEnabled.value = next
+        viewModelScope.launch {
+            repository.setWheelControlsEnabled(next)
         }
     }
 
@@ -230,6 +243,7 @@ class SettingsScreen(
         val isForeground by isForegroundFlow.collectAsState()
         val pdfDarkInvert by viewModel.pdfDarkInvert.collectAsState()
         val pageMode by viewModel.pageMode.collectAsState()
+        val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val dictCounts by viewModel.dictCounts.collectAsState()
         val primaryDictId by viewModel.primaryDictId.collectAsState()
         val onlineDictEnabled by viewModel.onlineDictEnabled.collectAsState()
@@ -357,6 +371,39 @@ class SettingsScreen(
                                 label = pageMode.chipLabel,
                                 highlighted = pageMode == ReaderPageMode.PAGED,
                                 onClick = { viewModel.togglePageMode() },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 10.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { viewModel.toggleWheelControls() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                LightText(
+                                    text = "Brightness Wheel Controls",
+                                    variant = LightTextVariant.Subheading,
+                                )
+                                LightText(
+                                    text = "Scroll mode: turn wheel to scroll. Page mode: click wheel in to turn page.",
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SettingsPill(
+                                label = if (wheelControlsEnabled) "On" else "Off",
+                                highlighted = wheelControlsEnabled,
+                                onClick = { viewModel.toggleWheelControls() },
                             )
                         }
 
@@ -541,6 +588,36 @@ class SettingsScreen(
                             }
                         }
 
+                        // 3b. USB DASHBOARD & CLOUD BACKUP
+                        LightText(
+                            text = "USB DASHBOARD & CLOUD BACKUP",
+                            variant = LightTextVariant.Detail,
+                            lighten = true,
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 18.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            LightText(
+                                text = "Plug into your computer & open dashboard.thelightphone.com",
+                                variant = LightTextVariant.Subheading,
+                            )
+                            LightText(
+                                text = "Drag books into 'Books', export a 1-click Notes & Bookmarks ZIP, or drop a backup file into 'Import'. Books and notes are also included in LightOS Cloud Backups.",
+                                variant = LightTextVariant.Detail,
+                                lighten = true,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+
                         // 4. QUICK GUIDE
                         LightText(
                             text = "QUICK GUIDE",
@@ -643,6 +720,7 @@ private data class SettingsUiSnapshot(
     val primaryDictId: String?,
     val onlineDictEnabled: Boolean,
     val pageMode: ReaderPageMode,
+    val wheelControlsEnabled: Boolean,
 )
 
 @Composable

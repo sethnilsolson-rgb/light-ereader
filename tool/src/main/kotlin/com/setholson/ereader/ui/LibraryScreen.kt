@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
+import com.setholson.ereader.data.EReaderNotesBackup
 import com.setholson.ereader.data.ReaderEntryPoint
 import com.setholson.ereader.data.ReaderRepository
 import com.setholson.ereader.db.BookProgressEntity
@@ -126,6 +127,11 @@ class LibraryViewModel(
 
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
+
+        viewModelScope.launch {
+            EReaderNotesBackup.processUsbImportFolder(repository)
+            EReaderNotesBackup.syncSharedBackupMirror(repository)
+        }
 
         bookmarkJob?.cancel()
         bookmarkJob = viewModelScope.launch {

@@ -17,9 +17,12 @@ import com.setholson.ereader.model.ReaderPageMode
 import com.setholson.ereader.model.ReaderProgressMode
 import com.setholson.ereader.model.WordLookupResult
 import com.thelightphone.toolmanager.LightFileProvider
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -40,6 +43,15 @@ class ReaderRepository(
     private val parsedBookCache = ConcurrentHashMap<String, ParsedBook>()
     private val pdfTextMemoryCache = ConcurrentHashMap<String, CachedPdfTextBook>()
     private val pdfTextJson = Json { ignoreUnknownKeys = true }
+    private val mirrorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun filesDirOrNull(): File = appFilesDir
+
+    private fun syncNotesBackupMirrorAsync() {
+        mirrorScope.launch {
+            EReaderNotesBackup.syncSharedBackupMirror(this@ReaderRepository)
+        }
+    }
 
     private val pdfTextCacheDir: File
         get() = File(appFilesDir, "pdf_text_cache").apply {
@@ -75,6 +87,10 @@ class ReaderRepository(
 
     val onlineDictEnabledFlow: Flow<Boolean> = settingsMap.map { map ->
         map[KEY_ONLINE_DICT_ENABLED]?.toBooleanStrictOrNull() ?: false
+    }
+
+    val wheelControlsEnabledFlow: Flow<Boolean> = settingsMap.map { map ->
+        map[KEY_WHEEL_CONTROLS_ENABLED]?.toBooleanStrictOrNull() ?: true
     }
 
     val dictCountsFlow: Flow<Map<String, Int>> = database.dictDao().getCountsByDict().map { rows ->
@@ -114,6 +130,20 @@ class ReaderRepository(
 
     suspend fun getPdfDarkInvertSync(): Boolean = withContext(Dispatchers.IO) {
         database.settingDao().getSettingSync(KEY_PDF_DARK_INVERT)?.toBooleanStrictOrNull() ?: true
+    }
+
+    suspend fun getWheelControlsEnabledSync(): Boolean = withContext(Dispatchers.IO) {
+        database.settingDao().getSettingSync(KEY_WHEEL_CONTROLS_ENABLED)?.toBooleanStrictOrNull() ?: true
+    }
+
+    suspend fun setWheelControlsEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_CONTROLS_ENABLED, enabled.toString()))
+    }
+
+    suspend fun toggleWheelControls(): Boolean = withContext(Dispatchers.IO) {
+        val next = !getWheelControlsEnabledSync()
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_CONTROLS_ENABLED, next.toString()))
+        next
     }
 
     suspend fun getPdfRotationSync(bookId: String): Int = withContext(Dispatchers.IO) {
@@ -549,6 +579,7 @@ class ReaderRepository(
                 )
             )
         }
+        syncNotesBackupMirrorAsync()
     }
 
     suspend fun toggleScrollBookmark(
@@ -579,22 +610,93 @@ class ReaderRepository(
                 )
             )
         }
+        syncNotesBackupMirrorAsync()
     }
 
     suspend fun deleteBookmark(bookmark: BookBookmarkEntity) = withContext(Dispatchers.IO) {
         database.bookmarkDao().deleteBookmark(bookmark)
+        syncNotesBackupMirrorAsync()
     }
 
     fun getNotesForPosition(bookId: String, positionIndex: Int): Flow<List<BookNoteEntity>> =
         database.noteDao().getNotesForPosition(bookId, positionIndex)
 
     suspend fun saveNote(note: BookNoteEntity): Long = withContext(Dispatchers.IO) {
-        database.noteDao().insertNote(note)
+        val id = database.noteDao().insertNote(note)
+        syncNotesBackupMirrorAsync()
+        id
     }
 
     suspend fun deleteNote(note: BookNoteEntity) = withContext(Dispatchers.IO) {
         database.noteDao().deleteNote(note)
+        syncNotesBackupMirrorAsync()
     }
+
+    suspend fun getAllBookmarksSync(): List<BookBookmarkEntity> = withContext(Dispatchers.IO) {
+        database.bookmarkDao().getAllBookmarksSync()
+    }
+
+    suspend fun getAllNotesSync(): List<BookNoteEntity> = withContext(Dispatchers.IO) {
+        database.noteDao().getAllNotesSync()
+    }
+
+    suspend fun importNotesBackup(dto: EReaderNotesBackupDto): EReaderBackupImportResult =
+        withContext(Dispatchers.IO) {
+            val existingBookmarks = database.bookmarkDao().getAllBookmarksSync()
+            val bookmarkKeys = existingBookmarks.map { "${it.bookId}|${it.positionIndex}|${it.scrollPermille}" }.toMutableSet()
+            var bookmarksAdded = 0
+            for (b in dto.bookmarks) {
+                val key = "${b.bookId}|${b.positionIndex}|${b.scrollPermille}"
+                if (bookmarkKeys.add(key)) {
+                    database.bookmarkDao().insertBookmark(
+                        BookBookmarkEntity(
+                            bookId = b.bookId,
+                            bookTitle = b.bookTitle,
+                            format = b.format,
+                            positionIndex = b.positionIndex,
+                            positionLabel = b.positionLabel,
+                            snippet = b.snippet,
+                            scrollPermille = b.scrollPermille.coerceIn(0, 1000),
+                            createdAt = b.createdAt,
+                        )
+                    )
+                    bookmarksAdded++
+                }
+            }
+
+            val existingNotes = database.noteDao().getAllNotesSync()
+            val noteKeys = existingNotes.map {
+                "${it.bookId}|${it.positionIndex}|${it.anchorsEncoded}|${it.noteText.trim()}"
+            }.toMutableSet()
+            var notesAdded = 0
+            for (n in dto.notes) {
+                val key = "${n.bookId}|${n.positionIndex}|${n.anchorsEncoded}|${n.noteText.trim()}"
+                if (noteKeys.add(key)) {
+                    database.noteDao().insertNote(
+                        BookNoteEntity(
+                            bookId = n.bookId,
+                            bookTitle = n.bookTitle,
+                            format = n.format,
+                            positionIndex = n.positionIndex,
+                            chapterTitle = n.chapterTitle,
+                            anchorsEncoded = n.anchorsEncoded,
+                            quotedText = n.quotedText,
+                            noteText = n.noteText,
+                            scrollPermille = n.scrollPermille.coerceIn(0, 1000),
+                            createdAt = n.createdAt,
+                            updatedAt = n.updatedAt,
+                        )
+                    )
+                    notesAdded++
+                }
+            }
+
+            EReaderBackupImportResult(
+                bookmarksAdded = bookmarksAdded,
+                notesAdded = notesAdded,
+                filesProcessed = 1,
+            )
+        }
 
     suspend fun deleteBook(bookId: String): Boolean = withContext(Dispatchers.IO) {
         if (bookId == TextBookParser.WELCOME_GUIDE_ID) return@withContext false
@@ -607,6 +709,7 @@ class ReaderRepository(
         parsedBookCache.keys.filter { it.startsWith("$bookId|") }.forEach { parsedBookCache.remove(it) }
         clearPdfTextCacheFilesFor(bookId)
         if (deleted) ReaderEntryPoint.notifyLibraryChanged()
+        syncNotesBackupMirrorAsync()
         deleted
     }
 
@@ -616,6 +719,7 @@ class ReaderRepository(
         private const val KEY_PAGE_MODE = "reader_page_mode"
         private const val KEY_PROGRESS_MODE = "progress_mode"
         private const val KEY_PDF_DARK_INVERT = "pdf_dark_invert"
+        private const val KEY_WHEEL_CONTROLS_ENABLED = "wheel_controls_enabled"
         private const val KEY_PDF_ROTATION_PREFIX = "pdf_rot_"
         private const val KEY_PDF_TEXT_MODE_PREFIX = "pdf_text_mode_"
         private const val KEY_PDF_EXTRACT_MODE_PREFIX = "pdf_extract_mode_"
@@ -624,6 +728,8 @@ class ReaderRepository(
 
         @Volatile
         private var instance: ReaderRepository? = null
+
+        fun peekInstance(): ReaderRepository? = instance
 
         fun getInstance(
             dbProvider: () -> ReaderDatabase,
