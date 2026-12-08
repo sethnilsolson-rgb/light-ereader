@@ -4,6 +4,8 @@ import com.setholson.ereader.data.EReaderNotesBackup
 import com.setholson.ereader.db.BookBookmarkEntity
 import com.setholson.ereader.db.BookNoteEntity
 import com.setholson.ereader.ui.EReaderWheelAction
+import com.setholson.ereader.ui.EReaderWheelClickDecision
+import com.setholson.ereader.ui.EReaderWheelClickTracker
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_BUTTON_PRESS
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_TURN_DOWN
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_TURN_UP
@@ -99,6 +101,21 @@ class WheelAndUsbBackupTest {
                 overlayBlocked = true,
             ),
         )
+    }
+
+    @Test
+    fun wheelClickTrackerSingleAdvancesAndDoubleClickGoesBack() {
+        val tracker = EReaderWheelClickTracker(doubleClickWindowMs = 320L)
+
+        assertEquals(EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE, tracker.onPress(1_000L))
+        assertTrue(tracker.onSingleClickCommitted(1_000L))
+
+        assertEquals(EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE, tracker.onPress(2_000L))
+        assertEquals(EReaderWheelClickDecision.TRIGGER_PREV_PAGE, tracker.onPress(2_200L))
+        assertEquals(false, tracker.onSingleClickCommitted(2_000L))
+
+        assertEquals(EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE, tracker.onPress(2_400L))
+        assertEquals(EReaderWheelClickDecision.TRIGGER_PREV_PAGE, tracker.onPress(2_650L))
     }
 
     @Test

@@ -31,6 +31,7 @@ import com.thelightphone.sdk.ui.lightClickable
 internal const val LIGHT_KEYCODE_ROTARY_TURN_UP = 317
 internal const val LIGHT_KEYCODE_ROTARY_TURN_DOWN = 318
 internal const val LIGHT_KEYCODE_ROTARY_BUTTON_PRESS = 319
+internal const val WHEEL_DOUBLE_CLICK_WINDOW_MS = 320L
 
 internal enum class EReaderWheelAction {
     NONE,
@@ -39,10 +40,51 @@ internal enum class EReaderWheelAction {
     SCROLL_DOWN,
 }
 
+internal enum class EReaderWheelClickDecision {
+    SCHEDULE_NEXT_PAGE,
+    TRIGGER_PREV_PAGE,
+}
+
+/**
+ * Classifies rapid Light Phone III wheel button clicks in Page-like modes:
+ * - First click schedules a forward page turn after [WHEEL_DOUBLE_CLICK_WINDOW_MS].
+ * - A second click within [WHEEL_DOUBLE_CLICK_WINDOW_MS] cancels the pending forward turn
+ *   and immediately turns back to the previous page.
+ */
+internal class EReaderWheelClickTracker(
+    private val doubleClickWindowMs: Long = WHEEL_DOUBLE_CLICK_WINDOW_MS,
+) {
+    private var pendingFirstClickAtMs: Long? = null
+
+    fun onPress(nowMs: Long): EReaderWheelClickDecision {
+        val first = pendingFirstClickAtMs
+        return if (first != null && (nowMs - first) in 0L..doubleClickWindowMs) {
+            pendingFirstClickAtMs = null
+            EReaderWheelClickDecision.TRIGGER_PREV_PAGE
+        } else {
+            pendingFirstClickAtMs = nowMs
+            EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE
+        }
+    }
+
+    fun onSingleClickCommitted(scheduledAtMs: Long): Boolean {
+        if (pendingFirstClickAtMs == scheduledAtMs) {
+            pendingFirstClickAtMs = null
+            return true
+        }
+        return false
+    }
+
+    fun reset() {
+        pendingFirstClickAtMs = null
+    }
+}
+
 /**
  * Resolves Light Phone III brightness-wheel key events into reader actions:
- * - Page-like modes (EPUB/TXT Pages, PDF Page view, PDF Text Pages): pressing the wheel in (319)
- *   turns to the next page, while turning the wheel leaves LightOS screen brightness untouched.
+ * - Page-like modes (EPUB/TXT Pages, PDF Page view, PDF Text Pages): single-clicking the wheel
+ *   (319) turns to the next page and double-clicking goes back to the previous page, while turning
+ *   the wheel leaves LightOS screen brightness untouched.
  * - Continuous scroll modes (EPUB/TXT Scroll, PDF Text Scroll): turning the wheel (317/318)
  *   scrolls smoothly up/down, while pressing the wheel leaves LightOS flashlight/default untouched.
  */

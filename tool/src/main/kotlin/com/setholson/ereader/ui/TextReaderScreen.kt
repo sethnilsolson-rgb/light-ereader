@@ -599,7 +599,9 @@ class TextReaderScreen(
             overlayBlocked = wheelOverlayBlockedSnapshot,
         )
         if (action != EReaderWheelAction.NONE) {
-            wheelActions.tryEmit(action)
+            if (action != EReaderWheelAction.NEXT_PAGE || event.repeatCount == 0) {
+                wheelActions.tryEmit(action)
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -613,8 +615,10 @@ class TextReaderScreen(
             overlayBlocked = wheelOverlayBlockedSnapshot,
         )
         if (action != EReaderWheelAction.NONE) {
-            repeat(repeatCount.coerceAtLeast(1)) {
-                wheelActions.tryEmit(action)
+            if (action == EReaderWheelAction.SCROLL_UP || action == EReaderWheelAction.SCROLL_DOWN) {
+                repeat(repeatCount.coerceIn(1, 6)) {
+                    wheelActions.tryEmit(action)
+                }
             }
             return true
         }
@@ -931,15 +935,47 @@ class TextReaderScreen(
         }
 
         val currentTurnNext by rememberUpdatedState(::turnNextPageOrChapter)
+        val currentTurnPrev by rememberUpdatedState(::turnPrevPageOrChapter)
         val currentPageMode by rememberUpdatedState(pageMode)
         val wheelScrollStepPx = with(density) { 88.dp.toPx() }
+        val wheelClickTracker = remember { EReaderWheelClickTracker() }
+        var pendingSingleWheelClickJob by remember { mutableStateOf<Job?>(null) }
+
+        LaunchedEffect(pageMode, wheelControlsEnabled) {
+            if (pageMode != ReaderPageMode.PAGED || !wheelControlsEnabled) {
+                pendingSingleWheelClickJob?.cancel()
+                pendingSingleWheelClickJob = null
+                wheelClickTracker.reset()
+            }
+        }
+
         LaunchedEffect(Unit) {
+            val wheelScope = this
             wheelActions.collect { action ->
                 when (action) {
                     EReaderWheelAction.NEXT_PAGE -> {
                         if (currentPageMode == ReaderPageMode.PAGED) {
-                            currentTurnNext()
-                            runCatching { vibrator.click() }
+                            val nowMs = android.os.SystemClock.uptimeMillis()
+                            when (wheelClickTracker.onPress(nowMs)) {
+                                EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE -> {
+                                    pendingSingleWheelClickJob?.cancel()
+                                    pendingSingleWheelClickJob = wheelScope.launch {
+                                        delay(WHEEL_DOUBLE_CLICK_WINDOW_MS)
+                                        if (wheelClickTracker.onSingleClickCommitted(nowMs) &&
+                                            currentPageMode == ReaderPageMode.PAGED
+                                        ) {
+                                            currentTurnNext()
+                                            runCatching { vibrator.click() }
+                                        }
+                                    }
+                                }
+                                EReaderWheelClickDecision.TRIGGER_PREV_PAGE -> {
+                                    pendingSingleWheelClickJob?.cancel()
+                                    pendingSingleWheelClickJob = null
+                                    currentTurnPrev()
+                                    runCatching { vibrator.click() }
+                                }
+                            }
                         }
                     }
                     EReaderWheelAction.SCROLL_UP -> {

@@ -393,7 +393,7 @@ class SettingsScreen(
                                     variant = LightTextVariant.Subheading,
                                 )
                                 LightText(
-                                    text = "Scroll mode: turn wheel to scroll. Page mode: click wheel in to turn page.",
+                                    text = "Scroll mode: turn wheel to scroll. Page mode: click = next page, double-click = previous page.",
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
                                     modifier = Modifier.padding(top = 2.dp),
