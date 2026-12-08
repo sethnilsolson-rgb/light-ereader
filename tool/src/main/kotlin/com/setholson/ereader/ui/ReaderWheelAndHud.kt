@@ -26,6 +26,8 @@ import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.lightClickable
+import kotlin.math.abs
+import kotlin.math.exp
 
 // Light Phone III hardware rotary wheel key codes (matching LightDeviceKeys in LightOS)
 internal const val LIGHT_KEYCODE_ROTARY_TURN_UP = 317
@@ -77,6 +79,113 @@ internal class EReaderWheelClickTracker(
 
     fun reset() {
         pendingFirstClickAtMs = null
+    }
+}
+
+/**
+ * Mutable callback holder updated directly during each composition so hardware wheel clicks
+ * always invoke the latest paginated state (avoiding Kotlin local function-reference equality
+ * pitfalls with `rememberUpdatedState(::localFun)`).
+ */
+internal class EReaderWheelPageCallbacks {
+    var goNext: () -> Unit = {}
+    var goPrev: () -> Unit = {}
+}
+
+/**
+ * Critically-damped, frame-synced smooth scroll engine for the Light Phone III brightness wheel.
+ * Accumulates rotary pulses into a bounded target offset and eases smoothly every display frame
+ * with zero animation-restart stutter and instant direction reversal.
+ */
+internal class SmoothWheelScrollEngine(
+    private val smoothingRate: Float = 16f,
+    private val settleEpsilonPx: Float = 0.75f,
+) {
+    var currentPx: Float = 0f
+        private set
+    var targetPx: Float = 0f
+        private set
+    private var lastPulseAtMs: Long = 0L
+    private var lastDirection: Int = 0
+
+    val isSettled: Boolean
+        get() = abs(targetPx - currentPx) < settleEpsilonPx
+
+    fun onPulse(
+        direction: Int,
+        nowMs: Long,
+        actualScrollPx: Float,
+        maxScrollPx: Float,
+        baseStepPx: Float,
+        isGliding: Boolean,
+        maxLookaheadPx: Float = baseStepPx * 18f,
+    ): Boolean {
+        if (direction == 0 || maxScrollPx <= 0f || baseStepPx <= 0f) return false
+        val clampedActual = actualScrollPx.coerceIn(0f, maxScrollPx)
+        if (!isGliding) {
+            currentPx = clampedActual
+            targetPx = clampedActual
+        } else {
+            targetPx = targetPx.coerceIn(0f, maxScrollPx)
+            currentPx = currentPx.coerceIn(0f, maxScrollPx)
+        }
+
+        val pendingDelta = targetPx - currentPx
+        val reversed = (direction > 0 && pendingDelta < -settleEpsilonPx) ||
+            (direction < 0 && pendingDelta > settleEpsilonPx)
+        if (reversed) {
+            targetPx = currentPx
+        }
+
+        val dtMs = if (lastPulseAtMs > 0L && lastDirection == direction && !reversed) {
+            (nowMs - lastPulseAtMs).coerceAtLeast(0L)
+        } else {
+            Long.MAX_VALUE
+        }
+        val speedMultiplier = when {
+            dtMs < 45L -> 1.6f
+            dtMs < 100L -> 1.3f
+            else -> 1.0f
+        }
+        val step = baseStepPx * speedMultiplier
+        val rawTarget = targetPx + if (direction > 0) step else -step
+        val lookaheadMin = (currentPx - maxLookaheadPx).coerceAtLeast(0f)
+        val lookaheadMax = (currentPx + maxLookaheadPx).coerceAtMost(maxScrollPx)
+        targetPx = rawTarget.coerceIn(lookaheadMin, lookaheadMax)
+
+        lastPulseAtMs = nowMs
+        lastDirection = direction
+        return !isSettled
+    }
+
+    fun stepFrame(dtSec: Float, maxScrollPx: Float): Float {
+        val clampedMax = maxScrollPx.coerceAtLeast(0f)
+        targetPx = targetPx.coerceIn(0f, clampedMax)
+        currentPx = currentPx.coerceIn(0f, clampedMax)
+        val remaining = targetPx - currentPx
+        if (abs(remaining) < settleEpsilonPx) {
+            currentPx = targetPx
+            return remaining
+        }
+        val safeDt = dtSec.coerceIn(0.001f, 0.05f)
+        val alpha = (1f - exp(-smoothingRate * safeDt)).coerceIn(0.05f, 1f)
+        val next = (currentPx + remaining * alpha).coerceIn(0f, clampedMax)
+        val delta = next - currentPx
+        currentPx = next
+        return delta
+    }
+
+    fun syncTo(actualScrollPx: Float) {
+        currentPx = actualScrollPx
+        targetPx = actualScrollPx
+        lastDirection = 0
+    }
+
+    fun reset() {
+        currentPx = 0f
+        targetPx = 0f
+        lastPulseAtMs = 0L
+        lastDirection = 0
     }
 }
 

@@ -6,9 +6,11 @@ import com.setholson.ereader.db.BookNoteEntity
 import com.setholson.ereader.ui.EReaderWheelAction
 import com.setholson.ereader.ui.EReaderWheelClickDecision
 import com.setholson.ereader.ui.EReaderWheelClickTracker
+import com.setholson.ereader.ui.EReaderWheelPageCallbacks
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_BUTTON_PRESS
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_TURN_DOWN
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_TURN_UP
+import com.setholson.ereader.ui.SmoothWheelScrollEngine
 import com.setholson.ereader.ui.resolveEReaderWheelAction
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -116,6 +118,78 @@ class WheelAndUsbBackupTest {
 
         assertEquals(EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE, tracker.onPress(2_400L))
         assertEquals(EReaderWheelClickDecision.TRIGGER_PREV_PAGE, tracker.onPress(2_650L))
+    }
+
+    @Test
+    fun smoothWheelScrollEngineEasesGraduallyAndReversesImmediately() {
+        val engine = SmoothWheelScrollEngine()
+        val needsGlide = engine.onPulse(
+            direction = 1,
+            nowMs = 1_000L,
+            actualScrollPx = 0f,
+            maxScrollPx = 3_000f,
+            baseStepPx = 100f,
+            isGliding = false,
+        )
+        assertTrue(needsGlide)
+        assertEquals(100f, engine.targetPx, 0.01f)
+
+        val firstStep = engine.stepFrame(dtSec = 1f / 60f, maxScrollPx = 3_000f)
+        assertTrue(firstStep in 15f..35f, "Expected smooth first-frame step, got $firstStep")
+
+        var total = firstStep
+        repeat(40) {
+            if (!engine.isSettled) {
+                total += engine.stepFrame(dtSec = 1f / 60f, maxScrollPx = 3_000f)
+            }
+        }
+        assertTrue(engine.isSettled)
+        assertEquals(100f, total, 1.0f)
+
+        engine.onPulse(1, 2_000L, 100f, 3_000f, 100f, isGliding = false)
+        engine.onPulse(1, 2_030L, 100f, 3_000f, 100f, isGliding = true)
+        assertTrue(engine.targetPx > 250f)
+
+        engine.onPulse(-1, 2_060L, 100f, 3_000f, 100f, isGliding = true)
+        assertEquals(0f, engine.targetPx, 0.01f)
+    }
+
+    @Test
+    fun wheelPageCallbacksAlwaysInvokeLatestPaginatedClosure() {
+        val callbacks = EReaderWheelPageCallbacks()
+        var currentPage = 0
+        val totalPages = 5
+        var chapterAdvances = 0
+
+        fun rebind() {
+            val capturedPage = currentPage
+            callbacks.goNext = {
+                if (capturedPage < totalPages - 1) {
+                    currentPage = capturedPage + 1
+                } else {
+                    chapterAdvances += 1
+                }
+            }
+            callbacks.goPrev = {
+                if (capturedPage > 0) {
+                    currentPage = capturedPage - 1
+                }
+            }
+        }
+
+        rebind()
+        callbacks.goNext()
+        assertEquals(1, currentPage)
+        assertEquals(0, chapterAdvances)
+
+        rebind()
+        callbacks.goNext()
+        assertEquals(2, currentPage)
+        assertEquals(0, chapterAdvances)
+
+        rebind()
+        callbacks.goPrev()
+        assertEquals(1, currentPage)
     }
 
     @Test

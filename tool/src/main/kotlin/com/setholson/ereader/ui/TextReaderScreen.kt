@@ -1,10 +1,10 @@
 package com.setholson.ereader.ui
 
 import android.view.KeyEvent
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -160,7 +160,7 @@ class TextReaderViewModel(
     private val _isFullScreen = MutableStateFlow(false)
     val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
 
-    private val _wheelControlsEnabled = MutableStateFlow(true)
+    private val _wheelControlsEnabled = MutableStateFlow(false)
     val wheelControlsEnabled: StateFlow<Boolean> = _wheelControlsEnabled.asStateFlow()
 
     private val _progressMode = MutableStateFlow(ReaderProgressMode.BOOK)
@@ -580,10 +580,10 @@ class TextReaderScreen(
 
     private val vibrator = sealedActivity.vibrator
     private val isForegroundFlow = MutableStateFlow(true)
-    private val wheelActions = MutableSharedFlow<EReaderWheelAction>(extraBufferCapacity = 16)
+    private val wheelActions = MutableSharedFlow<EReaderWheelAction>(extraBufferCapacity = 64)
 
     @Volatile
-    private var wheelEnabledSnapshot = true
+    private var wheelEnabledSnapshot = false
 
     @Volatile
     private var isPagedModeSnapshot = false
@@ -616,7 +616,7 @@ class TextReaderScreen(
         )
         if (action != EReaderWheelAction.NONE) {
             if (action == EReaderWheelAction.SCROLL_UP || action == EReaderWheelAction.SCROLL_DOWN) {
-                repeat(repeatCount.coerceIn(1, 6)) {
+                repeat(repeatCount.coerceIn(1, 4)) {
                     wheelActions.tryEmit(action)
                 }
             }
@@ -934,19 +934,25 @@ class TextReaderScreen(
             wheelOverlayBlockedSnapshot = isOverlayOpen || isSelectingNoteWords || composingNote != null
         }
 
-        val currentTurnNext by rememberUpdatedState(::turnNextPageOrChapter)
-        val currentTurnPrev by rememberUpdatedState(::turnPrevPageOrChapter)
+        val wheelPageCallbacks = remember { EReaderWheelPageCallbacks() }
+        wheelPageCallbacks.goNext = { turnNextPageOrChapter() }
+        wheelPageCallbacks.goPrev = { turnPrevPageOrChapter() }
         val currentPageMode by rememberUpdatedState(pageMode)
-        val wheelScrollStepPx = with(density) { 88.dp.toPx() }
+        val wheelScrollStepPx = with(density) { 34.dp.toPx() }
         val wheelClickTracker = remember { EReaderWheelClickTracker() }
+        val smoothWheelScroller = remember { SmoothWheelScrollEngine() }
         var pendingSingleWheelClickJob by remember { mutableStateOf<Job?>(null) }
+        var smoothScrollJob by remember { mutableStateOf<Job?>(null) }
 
-        LaunchedEffect(pageMode, wheelControlsEnabled) {
+        LaunchedEffect(pageMode, wheelControlsEnabled, chapterIndex) {
             if (pageMode != ReaderPageMode.PAGED || !wheelControlsEnabled) {
                 pendingSingleWheelClickJob?.cancel()
                 pendingSingleWheelClickJob = null
                 wheelClickTracker.reset()
             }
+            smoothScrollJob?.cancel()
+            smoothScrollJob = null
+            smoothWheelScroller.reset()
         }
 
         LaunchedEffect(Unit) {
@@ -964,28 +970,61 @@ class TextReaderScreen(
                                         if (wheelClickTracker.onSingleClickCommitted(nowMs) &&
                                             currentPageMode == ReaderPageMode.PAGED
                                         ) {
-                                            currentTurnNext()
-                                            runCatching { vibrator.click() }
+                                            wheelPageCallbacks.goNext()
                                         }
                                     }
                                 }
                                 EReaderWheelClickDecision.TRIGGER_PREV_PAGE -> {
                                     pendingSingleWheelClickJob?.cancel()
                                     pendingSingleWheelClickJob = null
-                                    currentTurnPrev()
-                                    runCatching { vibrator.click() }
+                                    wheelPageCallbacks.goPrev()
                                 }
                             }
                         }
                     }
-                    EReaderWheelAction.SCROLL_UP -> {
-                        if (currentPageMode == ReaderPageMode.SCROLL) {
-                            scrollState.scrollBy(-wheelScrollStepPx)
-                        }
-                    }
+                    EReaderWheelAction.SCROLL_UP,
                     EReaderWheelAction.SCROLL_DOWN -> {
                         if (currentPageMode == ReaderPageMode.SCROLL) {
-                            scrollState.scrollBy(wheelScrollStepPx)
+                            val direction = if (action == EReaderWheelAction.SCROLL_DOWN) 1 else -1
+                            val needsGlide = smoothWheelScroller.onPulse(
+                                direction = direction,
+                                nowMs = android.os.SystemClock.uptimeMillis(),
+                                actualScrollPx = scrollState.value.toFloat(),
+                                maxScrollPx = scrollState.maxValue.toFloat(),
+                                baseStepPx = wheelScrollStepPx,
+                                isGliding = smoothScrollJob?.isActive == true,
+                            )
+                            if (needsGlide && smoothScrollJob?.isActive != true) {
+                                smoothScrollJob = wheelScope.launch {
+                                    scrollState.scroll(MutatePriority.Default) {
+                                        var lastFrameNanos = 0L
+                                        while (true) {
+                                            val frameNanos = withFrameNanos { it }
+                                            val dtSec = if (lastFrameNanos == 0L) {
+                                                1f / 60f
+                                            } else {
+                                                ((frameNanos - lastFrameNanos) / 1_000_000_000f)
+                                                    .coerceIn(0.001f, 0.05f)
+                                            }
+                                            lastFrameNanos = frameNanos
+                                            val step = smoothWheelScroller.stepFrame(
+                                                dtSec = dtSec,
+                                                maxScrollPx = scrollState.maxValue.toFloat(),
+                                            )
+                                            if (abs(step) > 0.01f) {
+                                                val atTop = step < 0f && scrollState.value <= 0
+                                                val atBottom = step > 0f && scrollState.value >= scrollState.maxValue
+                                                if (atTop || atBottom) {
+                                                    smoothWheelScroller.syncTo(scrollState.value.toFloat())
+                                                    break
+                                                }
+                                                scrollBy(step)
+                                            }
+                                            if (smoothWheelScroller.isSettled) break
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     EReaderWheelAction.NONE -> Unit
