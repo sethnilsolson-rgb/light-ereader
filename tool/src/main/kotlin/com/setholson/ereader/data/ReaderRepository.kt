@@ -90,7 +90,7 @@ class ReaderRepository(
     }
 
     val wheelControlsEnabledFlow: Flow<Boolean> = settingsMap.map { map ->
-        map[KEY_WHEEL_CONTROLS_ENABLED]?.toBooleanStrictOrNull() ?: false
+        map[KEY_WHEEL_CONTROLS_ENABLED]?.toBooleanStrictOrNull() ?: true
     }
 
     val dictCountsFlow: Flow<Map<String, Int>> = database.dictDao().getCountsByDict().map { rows ->
@@ -133,7 +133,7 @@ class ReaderRepository(
     }
 
     suspend fun getWheelControlsEnabledSync(): Boolean = withContext(Dispatchers.IO) {
-        database.settingDao().getSettingSync(KEY_WHEEL_CONTROLS_ENABLED)?.toBooleanStrictOrNull() ?: false
+        database.settingDao().getSettingSync(KEY_WHEEL_CONTROLS_ENABLED)?.toBooleanStrictOrNull() ?: true
     }
 
     suspend fun setWheelControlsEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
@@ -719,7 +719,7 @@ class ReaderRepository(
         private const val KEY_PAGE_MODE = "reader_page_mode"
         private const val KEY_PROGRESS_MODE = "progress_mode"
         private const val KEY_PDF_DARK_INVERT = "pdf_dark_invert"
-        private const val KEY_WHEEL_CONTROLS_ENABLED = "wheel_controls_opt_in"
+        private const val KEY_WHEEL_CONTROLS_ENABLED = "wheel_controls_enabled_v2"
         private const val KEY_PDF_ROTATION_PREFIX = "pdf_rot_"
         private const val KEY_PDF_TEXT_MODE_PREFIX = "pdf_text_mode_"
         private const val KEY_PDF_EXTRACT_MODE_PREFIX = "pdf_extract_mode_"

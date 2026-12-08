@@ -52,7 +52,7 @@ class WheelAndUsbBackupTest {
     }
 
     @Test
-    fun wheelInScrollModeUsesTurnOnlyForScrolling() {
+    fun wheelInScrollModeScrollsOnTurnAndAdvancesPageOrChapterOnClick() {
         assertEquals(
             EReaderWheelAction.SCROLL_UP,
             resolveEReaderWheelAction(
@@ -71,9 +71,9 @@ class WheelAndUsbBackupTest {
                 overlayBlocked = false,
             ),
         )
-        // Pressing wheel in scroll mode passes through to LightOS default (flashlight)
+        // Pressing wheel in scroll mode advances to next chapter/PDF page (double-click goes back)
         assertEquals(
-            EReaderWheelAction.NONE,
+            EReaderWheelAction.NEXT_PAGE,
             resolveEReaderWheelAction(
                 keyCode = LIGHT_KEYCODE_ROTARY_BUTTON_PRESS,
                 wheelEnabled = true,

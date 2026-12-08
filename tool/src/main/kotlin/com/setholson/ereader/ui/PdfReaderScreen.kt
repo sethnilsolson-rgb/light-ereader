@@ -219,7 +219,7 @@ class PdfReaderViewModel(
     private val _isFullScreen = MutableStateFlow(false)
     val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
 
-    private val _wheelControlsEnabled = MutableStateFlow(false)
+    private val _wheelControlsEnabled = MutableStateFlow(true)
     val wheelControlsEnabled: StateFlow<Boolean> = _wheelControlsEnabled.asStateFlow()
 
     private val _pageNotes = MutableStateFlow<List<BookNoteEntity>>(emptyList())
@@ -897,7 +897,7 @@ class PdfReaderScreen(
     private val wheelActions = MutableSharedFlow<EReaderWheelAction>(extraBufferCapacity = 64)
 
     @Volatile
-    private var wheelEnabledSnapshot = false
+    private var wheelEnabledSnapshot = true
 
     @Volatile
     private var isPagedLikeModeSnapshot = true
@@ -1384,6 +1384,7 @@ class PdfReaderScreen(
 
         val currentIsTextMode by rememberUpdatedState(isTextMode)
         val currentPageMode by rememberUpdatedState(pageMode)
+        val currentWheelControlsEnabled by rememberUpdatedState(wheelControlsEnabled)
         val wheelPageCallbacks = remember { EReaderWheelPageCallbacks() }
         wheelPageCallbacks.goNext = { turnNextInTextMode() }
         wheelPageCallbacks.goPrev = { turnPrevInTextMode() }
@@ -1394,11 +1395,9 @@ class PdfReaderScreen(
         var smoothScrollJob by remember { mutableStateOf<Job?>(null) }
 
         LaunchedEffect(isTextMode, pageMode, wheelControlsEnabled, pageIndex) {
-            if ((isTextMode && pageMode != ReaderPageMode.PAGED) || !wheelControlsEnabled) {
-                pendingSingleWheelClickJob?.cancel()
-                pendingSingleWheelClickJob = null
-                wheelClickTracker.reset()
-            }
+            pendingSingleWheelClickJob?.cancel()
+            pendingSingleWheelClickJob = null
+            wheelClickTracker.reset()
             smoothScrollJob?.cancel()
             smoothScrollJob = null
             smoothWheelScroller.reset()
@@ -1409,29 +1408,36 @@ class PdfReaderScreen(
             wheelActions.collect { action ->
                 when (action) {
                     EReaderWheelAction.NEXT_PAGE -> {
-                        val inPagedLike = !currentIsTextMode || currentPageMode == ReaderPageMode.PAGED
-                        if (inPagedLike) {
-                            val nowMs = android.os.SystemClock.uptimeMillis()
-                            when (wheelClickTracker.onPress(nowMs)) {
-                                EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE -> {
-                                    pendingSingleWheelClickJob?.cancel()
-                                    pendingSingleWheelClickJob = wheelScope.launch {
-                                        delay(WHEEL_DOUBLE_CLICK_WINDOW_MS)
-                                        if (wheelClickTracker.onSingleClickCommitted(nowMs)) {
-                                            if (!currentIsTextMode) {
-                                                viewModel.nextPage()
-                                            } else if (currentPageMode == ReaderPageMode.PAGED) {
-                                                wheelPageCallbacks.goNext()
-                                            }
+                        val nowMs = android.os.SystemClock.uptimeMillis()
+                        when (wheelClickTracker.onPress(nowMs)) {
+                            EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE -> {
+                                pendingSingleWheelClickJob?.cancel()
+                                pendingSingleWheelClickJob = wheelScope.launch {
+                                    delay(WHEEL_DOUBLE_CLICK_WINDOW_MS)
+                                    if (wheelClickTracker.onSingleClickCommitted(nowMs) &&
+                                        currentWheelControlsEnabled
+                                    ) {
+                                        smoothScrollJob?.cancel()
+                                        smoothScrollJob = null
+                                        smoothWheelScroller.reset()
+                                        if (!currentIsTextMode) {
+                                            viewModel.nextPage()
+                                        } else {
+                                            wheelPageCallbacks.goNext()
                                         }
                                     }
                                 }
-                                EReaderWheelClickDecision.TRIGGER_PREV_PAGE -> {
-                                    pendingSingleWheelClickJob?.cancel()
-                                    pendingSingleWheelClickJob = null
+                            }
+                            EReaderWheelClickDecision.TRIGGER_PREV_PAGE -> {
+                                pendingSingleWheelClickJob?.cancel()
+                                pendingSingleWheelClickJob = null
+                                if (currentWheelControlsEnabled) {
+                                    smoothScrollJob?.cancel()
+                                    smoothScrollJob = null
+                                    smoothWheelScroller.reset()
                                     if (!currentIsTextMode) {
                                         viewModel.previousPage()
-                                    } else if (currentPageMode == ReaderPageMode.PAGED) {
+                                    } else {
                                         wheelPageCallbacks.goPrev()
                                     }
                                 }
@@ -2317,6 +2323,18 @@ class PdfReaderScreen(
                         "Page ${pageIndex + 1}/$pageCount • $pct%"
                     }
                     val hudActions = buildList {
+                        add(
+                            FullScreenHudChipAction(
+                                label = if (isNearSavedBookmark) "★ Bookmarked" else "☆ Bookmark",
+                                highlighted = isNearSavedBookmark,
+                                onClick = {
+                                    viewModel.toggleBookmarkAt(
+                                        scrollPermille = readActiveTextPermille(),
+                                        visibleSnippet = findVisibleTextSnippet(),
+                                    )
+                                },
+                            )
+                        )
                         if (isTextMode) {
                             add(
                                 FullScreenHudChipAction(
@@ -2370,18 +2388,6 @@ class PdfReaderScreen(
                                 label = if (wheelControlsEnabled) "Wheel On" else "Wheel Off",
                                 highlighted = wheelControlsEnabled,
                                 onClick = { viewModel.toggleWheelControls() },
-                            )
-                        )
-                        add(
-                            FullScreenHudChipAction(
-                                label = if (isNearSavedBookmark) "★ Saved" else "☆ Mark",
-                                highlighted = isNearSavedBookmark,
-                                onClick = {
-                                    viewModel.toggleBookmarkAt(
-                                        scrollPermille = readActiveTextPermille(),
-                                        visibleSnippet = findVisibleTextSnippet(),
-                                    )
-                                },
                             )
                         )
                         add(

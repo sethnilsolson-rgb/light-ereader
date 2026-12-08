@@ -160,7 +160,7 @@ class TextReaderViewModel(
     private val _isFullScreen = MutableStateFlow(false)
     val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
 
-    private val _wheelControlsEnabled = MutableStateFlow(false)
+    private val _wheelControlsEnabled = MutableStateFlow(true)
     val wheelControlsEnabled: StateFlow<Boolean> = _wheelControlsEnabled.asStateFlow()
 
     private val _progressMode = MutableStateFlow(ReaderProgressMode.BOOK)
@@ -583,7 +583,7 @@ class TextReaderScreen(
     private val wheelActions = MutableSharedFlow<EReaderWheelAction>(extraBufferCapacity = 64)
 
     @Volatile
-    private var wheelEnabledSnapshot = false
+    private var wheelEnabledSnapshot = true
 
     @Volatile
     private var isPagedModeSnapshot = false
@@ -938,6 +938,7 @@ class TextReaderScreen(
         wheelPageCallbacks.goNext = { turnNextPageOrChapter() }
         wheelPageCallbacks.goPrev = { turnPrevPageOrChapter() }
         val currentPageMode by rememberUpdatedState(pageMode)
+        val currentWheelControlsEnabled by rememberUpdatedState(wheelControlsEnabled)
         val wheelScrollStepPx = with(density) { 34.dp.toPx() }
         val wheelClickTracker = remember { EReaderWheelClickTracker() }
         val smoothWheelScroller = remember { SmoothWheelScrollEngine() }
@@ -945,11 +946,9 @@ class TextReaderScreen(
         var smoothScrollJob by remember { mutableStateOf<Job?>(null) }
 
         LaunchedEffect(pageMode, wheelControlsEnabled, chapterIndex) {
-            if (pageMode != ReaderPageMode.PAGED || !wheelControlsEnabled) {
-                pendingSingleWheelClickJob?.cancel()
-                pendingSingleWheelClickJob = null
-                wheelClickTracker.reset()
-            }
+            pendingSingleWheelClickJob?.cancel()
+            pendingSingleWheelClickJob = null
+            wheelClickTracker.reset()
             smoothScrollJob?.cancel()
             smoothScrollJob = null
             smoothWheelScroller.reset()
@@ -960,23 +959,29 @@ class TextReaderScreen(
             wheelActions.collect { action ->
                 when (action) {
                     EReaderWheelAction.NEXT_PAGE -> {
-                        if (currentPageMode == ReaderPageMode.PAGED) {
-                            val nowMs = android.os.SystemClock.uptimeMillis()
-                            when (wheelClickTracker.onPress(nowMs)) {
-                                EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE -> {
-                                    pendingSingleWheelClickJob?.cancel()
-                                    pendingSingleWheelClickJob = wheelScope.launch {
-                                        delay(WHEEL_DOUBLE_CLICK_WINDOW_MS)
-                                        if (wheelClickTracker.onSingleClickCommitted(nowMs) &&
-                                            currentPageMode == ReaderPageMode.PAGED
-                                        ) {
-                                            wheelPageCallbacks.goNext()
-                                        }
+                        val nowMs = android.os.SystemClock.uptimeMillis()
+                        when (wheelClickTracker.onPress(nowMs)) {
+                            EReaderWheelClickDecision.SCHEDULE_NEXT_PAGE -> {
+                                pendingSingleWheelClickJob?.cancel()
+                                pendingSingleWheelClickJob = wheelScope.launch {
+                                    delay(WHEEL_DOUBLE_CLICK_WINDOW_MS)
+                                    if (wheelClickTracker.onSingleClickCommitted(nowMs) &&
+                                        currentWheelControlsEnabled
+                                    ) {
+                                        smoothScrollJob?.cancel()
+                                        smoothScrollJob = null
+                                        smoothWheelScroller.reset()
+                                        wheelPageCallbacks.goNext()
                                     }
                                 }
-                                EReaderWheelClickDecision.TRIGGER_PREV_PAGE -> {
-                                    pendingSingleWheelClickJob?.cancel()
-                                    pendingSingleWheelClickJob = null
+                            }
+                            EReaderWheelClickDecision.TRIGGER_PREV_PAGE -> {
+                                pendingSingleWheelClickJob?.cancel()
+                                pendingSingleWheelClickJob = null
+                                if (currentWheelControlsEnabled) {
+                                    smoothScrollJob?.cancel()
+                                    smoothScrollJob = null
+                                    smoothWheelScroller.reset()
                                     wheelPageCallbacks.goPrev()
                                 }
                             }
@@ -1622,6 +1627,18 @@ class TextReaderScreen(
                     val hudActions = buildList {
                         add(
                             FullScreenHudChipAction(
+                                label = if (isNearSavedBookmark) "★ Bookmarked" else "☆ Bookmark",
+                                highlighted = isNearSavedBookmark,
+                                onClick = {
+                                    viewModel.toggleBookmarkAt(
+                                        scrollPermille = readActiveScrollPermille(),
+                                        visibleSnippet = findVisibleSnippet(),
+                                    )
+                                },
+                            )
+                        )
+                        add(
+                            FullScreenHudChipAction(
                                 label = pageMode.chipLabel,
                                 highlighted = pageMode == ReaderPageMode.PAGED,
                                 onClick = { viewModel.togglePageMode(readActiveScrollPermille()) },
@@ -1638,18 +1655,6 @@ class TextReaderScreen(
                                 label = if (wheelControlsEnabled) "Wheel On" else "Wheel Off",
                                 highlighted = wheelControlsEnabled,
                                 onClick = { viewModel.toggleWheelControls() },
-                            )
-                        )
-                        add(
-                            FullScreenHudChipAction(
-                                label = if (isNearSavedBookmark) "★ Saved" else "☆ Mark",
-                                highlighted = isNearSavedBookmark,
-                                onClick = {
-                                    viewModel.toggleBookmarkAt(
-                                        scrollPermille = readActiveScrollPermille(),
-                                        visibleSnippet = findVisibleSnippet(),
-                                    )
-                                },
                             )
                         )
                         if (totalChapters > 1) {

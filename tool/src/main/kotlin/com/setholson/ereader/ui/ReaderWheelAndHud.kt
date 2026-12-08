@@ -191,11 +191,12 @@ internal class SmoothWheelScrollEngine(
 
 /**
  * Resolves Light Phone III brightness-wheel key events into reader actions:
- * - Page-like modes (EPUB/TXT Pages, PDF Page view, PDF Text Pages): single-clicking the wheel
- *   (319) turns to the next page and double-clicking goes back to the previous page, while turning
- *   the wheel leaves LightOS screen brightness untouched.
+ * - Single-clicking the wheel (319) advances to the next page/chapter and double-clicking goes
+ *   back to the previous page/chapter in BOTH paged and scroll modes (with no haptic feedback).
  * - Continuous scroll modes (EPUB/TXT Scroll, PDF Text Scroll): turning the wheel (317/318)
- *   scrolls smoothly up/down, while pressing the wheel leaves LightOS flashlight/default untouched.
+ *   scrolls smoothly up/down.
+ * - Page-like modes (EPUB/TXT Pages, PDF Page view, PDF Text Pages): turning the wheel leaves
+ *   LightOS screen brightness untouched.
  */
 internal fun resolveEReaderWheelAction(
     keyCode: Int,
@@ -204,17 +205,17 @@ internal fun resolveEReaderWheelAction(
     overlayBlocked: Boolean,
 ): EReaderWheelAction {
     if (!wheelEnabled || overlayBlocked) return EReaderWheelAction.NONE
-    return if (isPagedLikeMode) {
-        when (keyCode) {
-            LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> EReaderWheelAction.NEXT_PAGE
-            else -> EReaderWheelAction.NONE
-        }
-    } else {
+    if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) {
+        return EReaderWheelAction.NEXT_PAGE
+    }
+    return if (!isPagedLikeMode) {
         when (keyCode) {
             LIGHT_KEYCODE_ROTARY_TURN_UP -> EReaderWheelAction.SCROLL_UP
             LIGHT_KEYCODE_ROTARY_TURN_DOWN -> EReaderWheelAction.SCROLL_DOWN
             else -> EReaderWheelAction.NONE
         }
+    } else {
+        EReaderWheelAction.NONE
     }
 }
 

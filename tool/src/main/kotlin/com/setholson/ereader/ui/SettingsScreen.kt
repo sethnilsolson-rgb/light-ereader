@@ -66,7 +66,7 @@ class SettingsViewModel(
     private val _pageMode = MutableStateFlow(ReaderPageMode.SCROLL)
     val pageMode: StateFlow<ReaderPageMode> = _pageMode.asStateFlow()
 
-    private val _wheelControlsEnabled = MutableStateFlow(false)
+    private val _wheelControlsEnabled = MutableStateFlow(true)
     val wheelControlsEnabled: StateFlow<Boolean> = _wheelControlsEnabled.asStateFlow()
 
     private val _dictCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -394,9 +394,9 @@ class SettingsScreen(
                                 )
                                 LightText(
                                     text = if (wheelControlsEnabled) {
-                                        "Scroll mode: turn wheel to glide smoothly. Page mode: click = next page, double-click = previous page (no haptics)."
+                                        "Click = next page/chapter, double-click = previous (no haptics). Scroll mode: turn wheel to glide smoothly."
                                     } else {
-                                        "Off by default — wheel stays set to LightOS brightness & flashlight."
+                                        "Off — wheel stays set to LightOS brightness & flashlight."
                                     },
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
