@@ -305,8 +305,8 @@ class LibraryScreen(
         val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         var loadingToc by remember { mutableStateOf(false) }
 
-        // Triple-click Wheel Mode state
-        var wheelModeActive by remember { mutableStateOf(false) }
+        // Double-click Wheel Mode state (persists into Reader)
+        val wheelModeActive by WheelModeSession.active.collectAsState()
         var wheelStep by remember { mutableStateOf("HOME") } // HOME, BOOKS, CHAPTERS, SENSITIVITY
         var wheelSelectedIdx by remember { mutableIntStateOf(0) }
         var wheelSelectedBook by remember { mutableStateOf<LibraryBook?>(null) }
@@ -326,7 +326,7 @@ class LibraryScreen(
                     subtitle = b.author.takeIf { it.isNotBlank() } ?: b.format.badge,
                     trailing = if (b.progressPercent > 0) "${b.progressPercent}%" else b.format.badge,
                 )
-            }
+            } + WheelDialItem(id = "back", title = "‹ Back", trailing = "Home")
             "CHAPTERS" -> buildList {
                 val b = wheelSelectedBook
                 if (b != null) {
@@ -348,6 +348,7 @@ class LibraryScreen(
                         )
                     )
                 }
+                add(WheelDialItem(id = "back", title = "‹ Back", trailing = "Library"))
             }
             else -> buildList {
                 continueBook?.let { recent ->
@@ -411,11 +412,29 @@ class LibraryScreen(
             }
         }
 
+        fun wheelGoBack() {
+            when (wheelStep) {
+                "CHAPTERS" -> {
+                    wheelStep = "BOOKS"
+                    wheelSelectedIdx = 0
+                }
+                "BOOKS", "SENSITIVITY" -> {
+                    wheelStep = "HOME"
+                    wheelSelectedIdx = 0
+                }
+                else -> WheelModeSession.set(false)
+            }
+        }
+
         fun activateWheelItem(item: WheelDialItem) {
+            if (item.id == "back") {
+                wheelGoBack()
+                return
+            }
             when (wheelStep) {
                 "HOME" -> when (item.id) {
                     "continue" -> continueBook?.let {
-                        wheelModeActive = false
+                        wheelStep = "HOME"
                         openBook(it)
                     }
                     "books" -> {
@@ -423,15 +442,15 @@ class LibraryScreen(
                         wheelSelectedIdx = 0
                     }
                     "bookmarks" -> {
-                        wheelModeActive = false
+                        WheelModeSession.set(false)
                         navigateTo(screenFactory = { act -> BookmarksScreen(act) })
                     }
                     "classics" -> {
-                        wheelModeActive = false
+                        WheelModeSession.set(false)
                         openAddBooks(AddBooksTab.CLASSICS)
                     }
                     "wifi" -> {
-                        wheelModeActive = false
+                        WheelModeSession.set(false)
                         openAddBooks(AddBooksTab.WIFI)
                     }
                     "sensitivity" -> {
@@ -439,7 +458,7 @@ class LibraryScreen(
                         wheelStep = "SENSITIVITY"
                     }
                     "settings" -> {
-                        wheelModeActive = false
+                        WheelModeSession.set(false)
                         navigateTo(screenFactory = { act -> SettingsScreen(act) })
                     }
                 }
@@ -447,7 +466,7 @@ class LibraryScreen(
                     val bookId = item.id.removePrefix("book_")
                     val chosen = userBooks.firstOrNull { it.id == bookId } ?: return
                     if (chosen.format == BookFormat.PDF) {
-                        wheelModeActive = false
+                        wheelStep = "HOME"
                         openBook(chosen)
                     } else {
                         wheelSelectedBook = chosen
@@ -462,28 +481,14 @@ class LibraryScreen(
                 "CHAPTERS" -> {
                     val chosen = wheelSelectedBook ?: return
                     if (item.id == "resume_book") {
-                        wheelModeActive = false
+                        wheelStep = "HOME"
                         openBook(chosen)
                     } else {
                         val idx = item.id.removePrefix("ch_").toIntOrNull() ?: 0
-                        wheelModeActive = false
+                        wheelStep = "HOME"
                         openBook(chosen, startPosition = idx)
                     }
                 }
-            }
-        }
-
-        fun wheelGoBack() {
-            when (wheelStep) {
-                "CHAPTERS" -> {
-                    wheelStep = "BOOKS"
-                    wheelSelectedIdx = 0
-                }
-                "BOOKS", "SENSITIVITY" -> {
-                    wheelStep = "HOME"
-                    wheelSelectedIdx = 0
-                }
-                else -> wheelModeActive = false
             }
         }
 
@@ -518,15 +523,10 @@ class LibraryScreen(
                 }
             },
             onDoubleClick = {
-                if (wheelModeActive) wheelGoBack()
-            },
-            onTripleClick = {
-                if (wheelModeActive) {
-                    wheelModeActive = false
-                } else {
+                val next = WheelModeSession.toggle()
+                if (next) {
                     wheelStep = "HOME"
                     wheelSelectedIdx = 0
-                    wheelModeActive = true
                 }
             },
         )
@@ -766,7 +766,7 @@ class LibraryScreen(
                                 wheelSelectedIdx = 0
                             },
                             onBack = { wheelGoBack() },
-                            onExit = { wheelModeActive = false },
+                            onExit = { WheelModeSession.set(false) },
                         )
                     } else {
                         val headerTitle = when (wheelStep) {
@@ -777,7 +777,7 @@ class LibraryScreen(
                         val stepHint = when (wheelStep) {
                             "BOOKS" -> "WHEEL MODE · PICK A BOOK"
                             "CHAPTERS" -> "WHEEL MODE · PICK CHAPTER"
-                            else -> "WHEEL MODE · 3× TO EXIT"
+                            else -> "WHEEL MODE · 2× TO EXIT"
                         }
                         WheelModeScaffold(
                             title = headerTitle,
@@ -787,8 +787,8 @@ class LibraryScreen(
                             onSelectIndex = { wheelSelectedIdx = it },
                             onActivate = { activateWheelItem(it) },
                             onBack = { wheelGoBack() },
-                            onExit = { wheelModeActive = false },
-                            emptyText = "No books in library yet.\nPress 2× to go back.",
+                            onExit = { WheelModeSession.set(false) },
+                            emptyText = "No books in library yet.\nPress 2× to exit.",
                         )
                     }
                 }
@@ -1086,6 +1086,15 @@ class AllBooksScreen(
 
     override val viewModelClass: Class<LibraryViewModel>
         get() = LibraryViewModel::class.java
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        if (isWheelButtonKey(keyCode)) true else super.onKeyDown(keyCode, event)
+
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean =
+        if (isWheelButtonKey(keyCode)) true else super.onKeyMultiple(keyCode, repeatCount, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        if (isWheelButtonKey(keyCode)) true else super.onKeyUp(keyCode, event)
 
     override fun willShow() {
         super.willShow()

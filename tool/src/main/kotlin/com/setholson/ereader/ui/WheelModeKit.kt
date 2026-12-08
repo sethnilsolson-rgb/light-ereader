@@ -38,11 +38,35 @@ import com.thelightphone.sdk.ui.lightClickable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal const val WHEEL_CLICK_WINDOW_MS = 300L
-internal const val WHEEL_TRIPLE_CLICK_WINDOW_MS = 280L
+internal const val WHEEL_CLICK_WINDOW_MS = 360L
+internal const val WHEEL_TRIPLE_CLICK_WINDOW_MS = 300L
+
+internal fun isWheelButtonKey(keyCode: Int): Boolean =
+    keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS
+
+internal object WheelModeSession {
+    private val _active = MutableStateFlow(false)
+    val active: StateFlow<Boolean> = _active.asStateFlow()
+
+    val isActive: Boolean
+        get() = _active.value
+
+    fun set(enabled: Boolean) {
+        _active.value = enabled
+    }
+
+    fun toggle(): Boolean {
+        val next = !_active.value
+        _active.value = next
+        return next
+    }
+}
 
 enum class WheelSensitivity(
     val stepDp: Float,
@@ -66,15 +90,18 @@ enum class WheelSensitivity(
 sealed interface WheelPressDecision {
     data class ScheduleSingle(val pressedAtMs: Long) : WheelPressDecision
     data class ScheduleDouble(val pressedAtMs: Long) : WheelPressDecision
+    data object TriggerDoubleNow : WheelPressDecision
     data object TriggerTripleNow : WheelPressDecision
 }
 
 /**
- * Deterministic 1-click / 2-click / 3-click classifier for the Light Phone III hardware wheel button.
+ * Deterministic multi-click classifier for the Light Phone III hardware wheel button.
+ * By default ([enableTripleClick] = false), a 2nd press fires [WheelPressDecision.TriggerDoubleNow] immediately.
  */
 internal class WheelMultiClickClassifier(
     private val clickWindowMs: Long = WHEEL_CLICK_WINDOW_MS,
     private val tripleWindowMs: Long = WHEEL_TRIPLE_CLICK_WINDOW_MS,
+    private val enableTripleClick: Boolean = false,
 ) {
     private var pendingCount: Int = 0
     private var lastPressAtMs: Long = 0L
@@ -83,11 +110,17 @@ internal class WheelMultiClickClassifier(
         val elapsed = nowMs - lastPressAtMs
         return when {
             pendingCount == 1 && elapsed in 0L..clickWindowMs -> {
-                pendingCount = 2
-                lastPressAtMs = nowMs
-                WheelPressDecision.ScheduleDouble(nowMs)
+                if (enableTripleClick) {
+                    pendingCount = 2
+                    lastPressAtMs = nowMs
+                    WheelPressDecision.ScheduleDouble(nowMs)
+                } else {
+                    pendingCount = 0
+                    lastPressAtMs = 0L
+                    WheelPressDecision.TriggerDoubleNow
+                }
             }
-            pendingCount == 2 && elapsed in 0L..tripleWindowMs -> {
+            enableTripleClick && pendingCount == 2 && elapsed in 0L..tripleWindowMs -> {
                 pendingCount = 0
                 lastPressAtMs = 0L
                 WheelPressDecision.TriggerTripleNow
@@ -118,7 +151,7 @@ internal class WheelMultiClickClassifier(
 /**
  * Reusable hardware key bridge for Light Phone III screens.
  * Leaves wheel turns (317/318) completely free for LightOS brightness whenever [captureTurns] is false,
- * while listening for triple-click (319) to enter Wheel Mode from anywhere.
+ * while always consuming wheel button press (319) so LightOS never toggles the flashlight in-app.
  */
 internal class WheelHardwareBridge {
     val keyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 64)
@@ -138,8 +171,9 @@ internal class WheelHardwareBridge {
                 true
             }
             LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> {
-                if (!captureClicks) return false
-                if (event.repeatCount == 0) keyEvents.tryEmit(keyCode)
+                if (captureClicks && event.repeatCount == 0) {
+                    keyEvents.tryEmit(keyCode)
+                }
                 true
             }
             else -> false
@@ -154,7 +188,7 @@ internal class WheelHardwareBridge {
                 repeat(repeatCount.coerceIn(1, 4)) { keyEvents.tryEmit(keyCode) }
                 true
             }
-            LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> captureClicks
+            LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> true
             else -> false
         }
     }
@@ -163,7 +197,7 @@ internal class WheelHardwareBridge {
         return when (keyCode) {
             LIGHT_KEYCODE_ROTARY_TURN_UP,
             LIGHT_KEYCODE_ROTARY_TURN_DOWN -> captureTurns
-            LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> captureClicks
+            LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> true
             else -> false
         }
     }
@@ -176,16 +210,19 @@ internal fun WheelGestureEffect(
     onTurnDown: () -> Unit,
     onSingleClick: () -> Unit,
     onDoubleClick: () -> Unit,
-    onTripleClick: () -> Unit,
+    onTripleClick: () -> Unit = {},
+    enableTripleClick: Boolean = false,
 ) {
     val latestUp by rememberUpdatedState(onTurnUp)
     val latestDown by rememberUpdatedState(onTurnDown)
     val latestSingle by rememberUpdatedState(onSingleClick)
     val latestDouble by rememberUpdatedState(onDoubleClick)
     val latestTriple by rememberUpdatedState(onTripleClick)
-    val classifier = remember { WheelMultiClickClassifier() }
+    val classifier = remember(enableTripleClick) {
+        WheelMultiClickClassifier(enableTripleClick = enableTripleClick)
+    }
 
-    LaunchedEffect(bridge) {
+    LaunchedEffect(bridge, classifier) {
         var pendingJob: Job? = null
         bridge.keyEvents.collect { code ->
             when (code) {
@@ -211,6 +248,11 @@ internal fun WheelGestureEffect(
                                     latestDouble()
                                 }
                             }
+                        }
+                        WheelPressDecision.TriggerDoubleNow -> {
+                            pendingJob?.cancel()
+                            pendingJob = null
+                            latestDouble()
                         }
                         WheelPressDecision.TriggerTripleNow -> {
                             pendingJob?.cancel()
@@ -242,7 +284,7 @@ internal fun WheelModeScaffold(
     onBack: () -> Unit,
     onExit: () -> Unit,
     emptyText: String = "No items available.",
-    footerHint: String = "Turn: Move · Click: Open · 2×: Back · 3×: Exit",
+    footerHint: String = "Turn: Move · Click: Open · 2×: Exit",
 ) {
     val colors = LightThemeTokens.colors
     val typography = LightThemeTokens.typography
@@ -581,7 +623,7 @@ internal fun WheelValueDial(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Turn: Adjust · Click: Confirm · 2×: Back",
+                text = "Turn: Adjust · Click: Confirm · 2×: Exit",
                 style = typography.detail.copy(
                     fontSize = 14.5f.designVerticalPxToSp(),
                     color = colors.content.copy(alpha = 0.60f),

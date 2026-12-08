@@ -953,8 +953,10 @@ class PdfReaderScreen(
                 }
             }
         }
-        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS && !wheelOverlayBlockedSnapshot) {
-            if (event.repeatCount == 0) wheelActions.tryEmit(EReaderWheelAction.NEXT_PAGE)
+        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) {
+            if (!wheelOverlayBlockedSnapshot && event.repeatCount == 0) {
+                wheelActions.tryEmit(EReaderWheelAction.NEXT_PAGE)
+            }
             return true
         }
         val action = resolveEReaderWheelAction(
@@ -973,6 +975,7 @@ class PdfReaderScreen(
     }
 
     override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean {
+        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) return true
         if (readerWheelMenuOpenSnapshot) {
             when (keyCode) {
                 LIGHT_KEYCODE_ROTARY_TURN_UP -> {
@@ -983,7 +986,6 @@ class PdfReaderScreen(
                     repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(EReaderWheelAction.SCROLL_DOWN) }
                     return true
                 }
-                LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> return true
             }
         }
         val action = resolveEReaderWheelAction(
@@ -1004,14 +1006,11 @@ class PdfReaderScreen(
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) return true
         if (readerWheelMenuOpenSnapshot &&
             (keyCode == LIGHT_KEYCODE_ROTARY_TURN_UP ||
-                keyCode == LIGHT_KEYCODE_ROTARY_TURN_DOWN ||
-                keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS)
+                keyCode == LIGHT_KEYCODE_ROTARY_TURN_DOWN)
         ) {
-            return true
-        }
-        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS && !wheelOverlayBlockedSnapshot) {
             return true
         }
         val action = resolveEReaderWheelAction(
@@ -1488,13 +1487,16 @@ class PdfReaderScreen(
             }
         }
 
+        val sessionWheelMode by WheelModeSession.active.collectAsState()
+        val effectiveWheelControlsEnabled = wheelControlsEnabled || sessionWheelMode
+
         var readerWheelMenuOpen by remember { mutableStateOf(false) }
         var readerWheelStep by remember { mutableStateOf("MENU") } // MENU, JUMP_PAGE
         var readerWheelIdx by remember { mutableIntStateOf(0) }
         var readerWheelJumpPage by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(
-            wheelControlsEnabled,
+            effectiveWheelControlsEnabled,
             isTextMode,
             pageMode,
             isOverlayOpen,
@@ -1503,7 +1505,7 @@ class PdfReaderScreen(
             composingNote,
             readerWheelMenuOpen,
         ) {
-            wheelEnabledSnapshot = wheelControlsEnabled
+            wheelEnabledSnapshot = effectiveWheelControlsEnabled
             isPagedLikeModeSnapshot = !isTextMode || pageMode == ReaderPageMode.PAGED
             wheelOverlayBlockedSnapshot = isOverlayOpen || isSelectingNoteWords || isExtractingText || composingNote != null
             readerWheelMenuOpenSnapshot = readerWheelMenuOpen
@@ -1511,7 +1513,7 @@ class PdfReaderScreen(
 
         val currentIsTextMode by rememberUpdatedState(isTextMode)
         val currentPageMode by rememberUpdatedState(pageMode)
-        val currentWheelControlsEnabled by rememberUpdatedState(wheelControlsEnabled)
+        val currentWheelControlsEnabled by rememberUpdatedState(effectiveWheelControlsEnabled)
         val currentWheelSensitivity by rememberUpdatedState(wheelSensitivity)
         val currentWheelSpinAccel by rememberUpdatedState(wheelSpinAcceleration)
         val currentDensity by rememberUpdatedState(density)
@@ -1606,7 +1608,7 @@ class PdfReaderScreen(
         val latestPdfWheelStep by rememberUpdatedState(readerWheelStep)
         val latestPageCount by rememberUpdatedState(pageCount)
 
-        LaunchedEffect(isTextMode, pageMode, wheelControlsEnabled, pageIndex) {
+        LaunchedEffect(isTextMode, pageMode, effectiveWheelControlsEnabled, pageIndex) {
             pendingWheelClickJob?.cancel()
             pendingWheelClickJob = null
             wheelClickClassifier.reset()
@@ -1657,24 +1659,17 @@ class PdfReaderScreen(
                                     delay(WHEEL_TRIPLE_CLICK_WINDOW_MS)
                                     if (wheelClickClassifier.commitPending(decision.pressedAtMs, 2)) {
                                         if (latestPdfWheelOpen) {
-                                            if (latestPdfWheelStep == "JUMP_PAGE") {
-                                                readerWheelStep = "MENU"
-                                            } else {
-                                                readerWheelMenuOpen = false
-                                            }
-                                        } else if (currentWheelControlsEnabled) {
-                                            smoothScrollJob?.cancel()
-                                            smoothScrollJob = null
-                                            smoothWheelScroller.reset()
-                                            if (!currentIsTextMode) {
-                                                viewModel.previousPage()
-                                            } else {
-                                                wheelPageCallbacks.goPrev()
-                                            }
+                                            readerWheelMenuOpen = false
+                                            readerWheelStep = "MENU"
+                                        } else {
+                                            readerWheelStep = "MENU"
+                                            readerWheelIdx = 0
+                                            readerWheelMenuOpen = true
                                         }
                                     }
                                 }
                             }
+                            WheelPressDecision.TriggerDoubleNow,
                             WheelPressDecision.TriggerTripleNow -> {
                                 pendingWheelClickJob?.cancel()
                                 pendingWheelClickJob = null
@@ -2738,7 +2733,7 @@ class PdfReaderScreen(
                     } else {
                         WheelModeScaffold(
                             title = bookTitle,
-                            stepHint = "READER WHEEL MODE · 3× TO EXIT",
+                            stepHint = "READER WHEEL MODE · 2× TO EXIT",
                             items = pdfWheelItems,
                             selectedIndex = readerWheelIdx,
                             onSelectIndex = { readerWheelIdx = it },

@@ -310,21 +310,25 @@ class WheelAndUsbBackupTest {
 
     @Test
     fun wheelMultiClickClassifierDistinguishesSingleDoubleAndInstantTriple() {
-        val classifier = WheelMultiClickClassifier(clickWindowMs = 300L, tripleWindowMs = 280L)
+        val instantDouble = WheelMultiClickClassifier(clickWindowMs = 360L)
 
-        val d1 = classifier.onPress(1_000L)
+        val d1 = instantDouble.onPress(1_000L)
         assertTrue(d1 is WheelPressDecision.ScheduleSingle)
-        assertTrue(classifier.commitPending(1_000L, 1))
+        assertTrue(instantDouble.commitPending(1_000L, 1))
 
-        assertTrue(classifier.onPress(2_000L) is WheelPressDecision.ScheduleSingle)
-        assertTrue(classifier.onPress(2_180L) is WheelPressDecision.ScheduleDouble)
-        assertEquals(false, classifier.commitPending(2_000L, 1))
-        assertTrue(classifier.commitPending(2_180L, 2))
+        assertTrue(instantDouble.onPress(2_000L) is WheelPressDecision.ScheduleSingle)
+        assertEquals(WheelPressDecision.TriggerDoubleNow, instantDouble.onPress(2_180L))
+        assertEquals(false, instantDouble.commitPending(2_000L, 1))
 
-        assertTrue(classifier.onPress(3_000L) is WheelPressDecision.ScheduleSingle)
-        assertTrue(classifier.onPress(3_150L) is WheelPressDecision.ScheduleDouble)
-        assertEquals(WheelPressDecision.TriggerTripleNow, classifier.onPress(3_300L))
-        assertEquals(false, classifier.commitPending(3_150L, 2))
+        val tripleMode = WheelMultiClickClassifier(
+            clickWindowMs = 360L,
+            tripleWindowMs = 300L,
+            enableTripleClick = true,
+        )
+        assertTrue(tripleMode.onPress(3_000L) is WheelPressDecision.ScheduleSingle)
+        assertTrue(tripleMode.onPress(3_150L) is WheelPressDecision.ScheduleDouble)
+        assertEquals(WheelPressDecision.TriggerTripleNow, tripleMode.onPress(3_300L))
+        assertEquals(false, tripleMode.commitPending(3_150L, 2))
     }
 
     @Test

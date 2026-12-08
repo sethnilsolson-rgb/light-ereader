@@ -639,8 +639,10 @@ class TextReaderScreen(
                 }
             }
         }
-        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS && !wheelOverlayBlockedSnapshot) {
-            if (event.repeatCount == 0) wheelActions.tryEmit(EReaderWheelAction.NEXT_PAGE)
+        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) {
+            if (!wheelOverlayBlockedSnapshot && event.repeatCount == 0) {
+                wheelActions.tryEmit(EReaderWheelAction.NEXT_PAGE)
+            }
             return true
         }
         val action = resolveEReaderWheelAction(
@@ -659,6 +661,7 @@ class TextReaderScreen(
     }
 
     override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean {
+        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) return true
         if (readerWheelMenuOpenSnapshot) {
             when (keyCode) {
                 LIGHT_KEYCODE_ROTARY_TURN_UP -> {
@@ -669,7 +672,6 @@ class TextReaderScreen(
                     repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(EReaderWheelAction.SCROLL_DOWN) }
                     return true
                 }
-                LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> return true
             }
         }
         val action = resolveEReaderWheelAction(
@@ -690,14 +692,11 @@ class TextReaderScreen(
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) return true
         if (readerWheelMenuOpenSnapshot &&
             (keyCode == LIGHT_KEYCODE_ROTARY_TURN_UP ||
-                keyCode == LIGHT_KEYCODE_ROTARY_TURN_DOWN ||
-                keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS)
+                keyCode == LIGHT_KEYCODE_ROTARY_TURN_DOWN)
         ) {
-            return true
-        }
-        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS && !wheelOverlayBlockedSnapshot) {
             return true
         }
         val action = resolveEReaderWheelAction(
@@ -1041,12 +1040,15 @@ class TextReaderScreen(
             }
         }
 
+        val sessionWheelMode by WheelModeSession.active.collectAsState()
+        val effectiveWheelControlsEnabled = wheelControlsEnabled || sessionWheelMode
+
         var readerWheelMenuOpen by remember { mutableStateOf(false) }
         var readerWheelStep by remember { mutableStateOf("MENU") } // MENU, CHAPTERS
         var readerWheelIdx by remember { mutableIntStateOf(0) }
 
-        LaunchedEffect(wheelControlsEnabled, pageMode, isOverlayOpen, isSelectingNoteWords, composingNote, readerWheelMenuOpen) {
-            wheelEnabledSnapshot = wheelControlsEnabled
+        LaunchedEffect(effectiveWheelControlsEnabled, pageMode, isOverlayOpen, isSelectingNoteWords, composingNote, readerWheelMenuOpen) {
+            wheelEnabledSnapshot = effectiveWheelControlsEnabled
             isPagedModeSnapshot = pageMode == ReaderPageMode.PAGED
             wheelOverlayBlockedSnapshot = isOverlayOpen || isSelectingNoteWords || composingNote != null
             readerWheelMenuOpenSnapshot = readerWheelMenuOpen
@@ -1056,7 +1058,7 @@ class TextReaderScreen(
         wheelPageCallbacks.goNext = { turnNextPageOrChapter() }
         wheelPageCallbacks.goPrev = { turnPrevPageOrChapter() }
         val currentPageMode by rememberUpdatedState(pageMode)
-        val currentWheelControlsEnabled by rememberUpdatedState(wheelControlsEnabled)
+        val currentWheelControlsEnabled by rememberUpdatedState(effectiveWheelControlsEnabled)
         val currentWheelSensitivity by rememberUpdatedState(wheelSensitivity)
         val currentWheelSpinAccel by rememberUpdatedState(wheelSpinAcceleration)
         val currentDensity by rememberUpdatedState(density)
@@ -1084,7 +1086,7 @@ class TextReaderScreen(
                         title = ch.title.ifBlank { "Chapter ${idx + 1}" },
                         trailing = if (idx == chapterIndex) "Now" else "#${idx + 1}",
                     )
-                }
+                } + WheelDialItem(id = "back_menu", title = "‹ Back to Menu", trailing = "Menu")
             } else {
                 buildList {
                     add(WheelDialItem("next", if (pageMode == ReaderPageMode.PAGED) "Next Page" else "Next Chapter", trailing = "→"))
@@ -1105,6 +1107,11 @@ class TextReaderScreen(
 
         fun activateReaderWheelItem(item: WheelDialItem) {
             if (readerWheelStep == "CHAPTERS") {
+                if (item.id == "back_menu") {
+                    readerWheelStep = "MENU"
+                    readerWheelIdx = 0
+                    return
+                }
                 val idx = item.id.removePrefix("ch_").toIntOrNull() ?: 0
                 readerWheelMenuOpen = false
                 readerWheelStep = "MENU"
@@ -1149,9 +1156,8 @@ class TextReaderScreen(
         val latestActivateWheelItem by rememberUpdatedState(::activateReaderWheelItem)
         val latestReaderWheelItems by rememberUpdatedState(readerWheelItems)
         val latestReaderWheelOpen by rememberUpdatedState(readerWheelMenuOpen)
-        val latestReaderWheelStep by rememberUpdatedState(readerWheelStep)
 
-        LaunchedEffect(pageMode, wheelControlsEnabled, chapterIndex) {
+        LaunchedEffect(pageMode, effectiveWheelControlsEnabled, chapterIndex) {
             pendingWheelClickJob?.cancel()
             pendingWheelClickJob = null
             wheelClickClassifier.reset()
@@ -1192,21 +1198,17 @@ class TextReaderScreen(
                                     delay(WHEEL_TRIPLE_CLICK_WINDOW_MS)
                                     if (wheelClickClassifier.commitPending(decision.pressedAtMs, 2)) {
                                         if (latestReaderWheelOpen) {
-                                            if (latestReaderWheelStep == "CHAPTERS") {
-                                                readerWheelStep = "MENU"
-                                                readerWheelIdx = 0
-                                            } else {
-                                                readerWheelMenuOpen = false
-                                            }
-                                        } else if (currentWheelControlsEnabled) {
-                                            smoothScrollJob?.cancel()
-                                            smoothScrollJob = null
-                                            smoothWheelScroller.reset()
-                                            wheelPageCallbacks.goPrev()
+                                            readerWheelMenuOpen = false
+                                            readerWheelStep = "MENU"
+                                        } else {
+                                            readerWheelStep = "MENU"
+                                            readerWheelIdx = 0
+                                            readerWheelMenuOpen = true
                                         }
                                     }
                                 }
                             }
+                            WheelPressDecision.TriggerDoubleNow,
                             WheelPressDecision.TriggerTripleNow -> {
                                 pendingWheelClickJob?.cancel()
                                 pendingWheelClickJob = null
@@ -1995,7 +1997,7 @@ class TextReaderScreen(
                         stepHint = if (readerWheelStep == "CHAPTERS") {
                             "READER WHEEL MODE · PICK CHAPTER"
                         } else {
-                            "READER WHEEL MODE · 3× TO EXIT"
+                            "READER WHEEL MODE · 2× TO EXIT"
                         },
                         items = readerWheelItems,
                         selectedIndex = readerWheelIdx,
