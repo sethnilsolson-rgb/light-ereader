@@ -692,7 +692,12 @@ class TextReaderScreen(
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) return true
+        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) {
+            if (!wheelOverlayBlockedSnapshot || readerWheelMenuOpenSnapshot) {
+                wheelActions.tryEmit(EReaderWheelAction.BUTTON_UP)
+            }
+            return true
+        }
         if (readerWheelMenuOpenSnapshot &&
             (keyCode == LIGHT_KEYCODE_ROTARY_TURN_UP ||
                 keyCode == LIGHT_KEYCODE_ROTARY_TURN_DOWN)
@@ -1168,9 +1173,39 @@ class TextReaderScreen(
 
         LaunchedEffect(Unit) {
             val wheelScope = this
+            var longPressJob: Job? = null
+            var longPressConsumed = false
             wheelActions.collect { action ->
                 when (action) {
                     EReaderWheelAction.NEXT_PAGE -> {
+                        longPressConsumed = false
+                        longPressJob?.cancel()
+                        longPressJob = wheelScope.launch {
+                            delay(550L)
+                            longPressConsumed = true
+                            pendingWheelClickJob?.cancel()
+                            pendingWheelClickJob = null
+                            wheelClickClassifier.reset()
+                            smoothScrollJob?.cancel()
+                            smoothScrollJob = null
+                            smoothWheelScroller.reset()
+                            if (latestReaderWheelOpen) {
+                                readerWheelMenuOpen = false
+                                readerWheelStep = "MENU"
+                            } else {
+                                readerWheelStep = "MENU"
+                                readerWheelIdx = 0
+                                readerWheelMenuOpen = true
+                            }
+                        }
+                    }
+                    EReaderWheelAction.BUTTON_UP -> {
+                        longPressJob?.cancel()
+                        longPressJob = null
+                        if (longPressConsumed) {
+                            longPressConsumed = false
+                            return@collect
+                        }
                         val nowMs = android.os.SystemClock.uptimeMillis()
                         when (val decision = wheelClickClassifier.onPress(nowMs)) {
                             is WheelPressDecision.ScheduleSingle -> {
@@ -1200,15 +1235,28 @@ class TextReaderScreen(
                                         if (latestReaderWheelOpen) {
                                             readerWheelMenuOpen = false
                                             readerWheelStep = "MENU"
-                                        } else {
-                                            readerWheelStep = "MENU"
-                                            readerWheelIdx = 0
-                                            readerWheelMenuOpen = true
+                                        } else if (currentWheelControlsEnabled) {
+                                            smoothScrollJob?.cancel()
+                                            smoothScrollJob = null
+                                            smoothWheelScroller.reset()
+                                            wheelPageCallbacks.goPrev()
                                         }
                                     }
                                 }
                             }
-                            WheelPressDecision.TriggerDoubleNow,
+                            WheelPressDecision.TriggerDoubleNow -> {
+                                pendingWheelClickJob?.cancel()
+                                pendingWheelClickJob = null
+                                smoothScrollJob?.cancel()
+                                smoothScrollJob = null
+                                smoothWheelScroller.reset()
+                                if (latestReaderWheelOpen) {
+                                    readerWheelMenuOpen = false
+                                    readerWheelStep = "MENU"
+                                } else if (currentWheelControlsEnabled) {
+                                    wheelPageCallbacks.goPrev()
+                                }
+                            }
                             WheelPressDecision.TriggerTripleNow -> {
                                 pendingWheelClickJob?.cancel()
                                 pendingWheelClickJob = null
@@ -1997,7 +2045,7 @@ class TextReaderScreen(
                         stepHint = if (readerWheelStep == "CHAPTERS") {
                             "READER WHEEL MODE · PICK CHAPTER"
                         } else {
-                            "READER WHEEL MODE · 2× TO EXIT"
+                            "WHEEL MODE · HOLD OR 2× TO EXIT"
                         },
                         items = readerWheelItems,
                         selectedIndex = readerWheelIdx,

@@ -1006,7 +1006,12 @@ class PdfReaderScreen(
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) return true
+        if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) {
+            if (!wheelOverlayBlockedSnapshot || readerWheelMenuOpenSnapshot) {
+                wheelActions.tryEmit(EReaderWheelAction.BUTTON_UP)
+            }
+            return true
+        }
         if (readerWheelMenuOpenSnapshot &&
             (keyCode == LIGHT_KEYCODE_ROTARY_TURN_UP ||
                 keyCode == LIGHT_KEYCODE_ROTARY_TURN_DOWN)
@@ -1619,9 +1624,39 @@ class PdfReaderScreen(
 
         LaunchedEffect(Unit) {
             val wheelScope = this
+            var longPressJob: Job? = null
+            var longPressConsumed = false
             wheelActions.collect { action ->
                 when (action) {
                     EReaderWheelAction.NEXT_PAGE -> {
+                        longPressConsumed = false
+                        longPressJob?.cancel()
+                        longPressJob = wheelScope.launch {
+                            delay(550L)
+                            longPressConsumed = true
+                            pendingWheelClickJob?.cancel()
+                            pendingWheelClickJob = null
+                            wheelClickClassifier.reset()
+                            smoothScrollJob?.cancel()
+                            smoothScrollJob = null
+                            smoothWheelScroller.reset()
+                            if (latestPdfWheelOpen) {
+                                readerWheelMenuOpen = false
+                                readerWheelStep = "MENU"
+                            } else {
+                                readerWheelStep = "MENU"
+                                readerWheelIdx = 0
+                                readerWheelMenuOpen = true
+                            }
+                        }
+                    }
+                    EReaderWheelAction.BUTTON_UP -> {
+                        longPressJob?.cancel()
+                        longPressJob = null
+                        if (longPressConsumed) {
+                            longPressConsumed = false
+                            return@collect
+                        }
                         val nowMs = android.os.SystemClock.uptimeMillis()
                         when (val decision = wheelClickClassifier.onPress(nowMs)) {
                             is WheelPressDecision.ScheduleSingle -> {
@@ -1661,15 +1696,36 @@ class PdfReaderScreen(
                                         if (latestPdfWheelOpen) {
                                             readerWheelMenuOpen = false
                                             readerWheelStep = "MENU"
-                                        } else {
-                                            readerWheelStep = "MENU"
-                                            readerWheelIdx = 0
-                                            readerWheelMenuOpen = true
+                                        } else if (currentWheelControlsEnabled) {
+                                            smoothScrollJob?.cancel()
+                                            smoothScrollJob = null
+                                            smoothWheelScroller.reset()
+                                            if (!currentIsTextMode) {
+                                                viewModel.previousPage()
+                                            } else {
+                                                wheelPageCallbacks.goPrev()
+                                            }
                                         }
                                     }
                                 }
                             }
-                            WheelPressDecision.TriggerDoubleNow,
+                            WheelPressDecision.TriggerDoubleNow -> {
+                                pendingWheelClickJob?.cancel()
+                                pendingWheelClickJob = null
+                                smoothScrollJob?.cancel()
+                                smoothScrollJob = null
+                                smoothWheelScroller.reset()
+                                if (latestPdfWheelOpen) {
+                                    readerWheelMenuOpen = false
+                                    readerWheelStep = "MENU"
+                                } else if (currentWheelControlsEnabled) {
+                                    if (!currentIsTextMode) {
+                                        viewModel.previousPage()
+                                    } else {
+                                        wheelPageCallbacks.goPrev()
+                                    }
+                                }
+                            }
                             WheelPressDecision.TriggerTripleNow -> {
                                 pendingWheelClickJob?.cancel()
                                 pendingWheelClickJob = null
@@ -2733,7 +2789,7 @@ class PdfReaderScreen(
                     } else {
                         WheelModeScaffold(
                             title = bookTitle,
-                            stepHint = "READER WHEEL MODE · 2× TO EXIT",
+                            stepHint = "WHEEL MODE · HOLD OR 2× TO EXIT",
                             items = pdfWheelItems,
                             selectedIndex = readerWheelIdx,
                             onSelectIndex = { readerWheelIdx = it },

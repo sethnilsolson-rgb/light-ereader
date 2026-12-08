@@ -43,6 +43,7 @@ internal const val WHEEL_DOUBLE_CLICK_WINDOW_MS = 320L
 internal enum class EReaderWheelAction {
     NONE,
     NEXT_PAGE,
+    BUTTON_UP,
     SCROLL_UP,
     SCROLL_DOWN,
 }

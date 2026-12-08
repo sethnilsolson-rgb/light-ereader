@@ -440,9 +440,9 @@ class SettingsScreen(
                                 )
                                 LightText(
                                     text = if (wheelControlsEnabled) {
-                                        "Click = next page/chapter, 2× = Wheel Mode menu. Scroll mode: turn wheel smoothly."
+                                        "Click = next, 2× = prev page/chapter, hold wheel = Wheel Menu. Scroll mode: turn wheel smoothly."
                                     } else {
-                                        "Off — wheel turns stay set to LightOS brightness. (2× opens Wheel Mode; flashlight disabled in-app.)"
+                                        "Off — wheel turns stay set to LightOS brightness. (Hold wheel opens Wheel Menu; flashlight disabled in-app.)"
                                     },
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
