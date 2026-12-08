@@ -11,6 +11,9 @@ import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_BUTTON_PRESS
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_TURN_DOWN
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_TURN_UP
 import com.setholson.ereader.ui.SmoothWheelScrollEngine
+import com.setholson.ereader.ui.WheelMultiClickClassifier
+import com.setholson.ereader.ui.WheelPressDecision
+import com.setholson.ereader.ui.WheelSensitivity
 import com.setholson.ereader.ui.findMatchingEReaderBookmark
 import com.setholson.ereader.ui.resolveEReaderWheelAction
 import kotlin.test.Test
@@ -303,5 +306,64 @@ class WheelAndUsbBackupTest {
         assertEquals(1, fromZip.bookmarks.size)
         assertEquals(1, fromZip.notes.size)
         assertEquals(420, fromZip.bookmarks.first().scrollPermille)
+    }
+
+    @Test
+    fun wheelMultiClickClassifierDistinguishesSingleDoubleAndInstantTriple() {
+        val classifier = WheelMultiClickClassifier(clickWindowMs = 300L, tripleWindowMs = 280L)
+
+        val d1 = classifier.onPress(1_000L)
+        assertTrue(d1 is WheelPressDecision.ScheduleSingle)
+        assertTrue(classifier.commitPending(1_000L, 1))
+
+        assertTrue(classifier.onPress(2_000L) is WheelPressDecision.ScheduleSingle)
+        assertTrue(classifier.onPress(2_180L) is WheelPressDecision.ScheduleDouble)
+        assertEquals(false, classifier.commitPending(2_000L, 1))
+        assertTrue(classifier.commitPending(2_180L, 2))
+
+        assertTrue(classifier.onPress(3_000L) is WheelPressDecision.ScheduleSingle)
+        assertTrue(classifier.onPress(3_150L) is WheelPressDecision.ScheduleDouble)
+        assertEquals(WheelPressDecision.TriggerTripleNow, classifier.onPress(3_300L))
+        assertEquals(false, classifier.commitPending(3_150L, 2))
+    }
+
+    @Test
+    fun spinToFlySustainedAccelerationRampsUpAndRespectsDisableFlag() {
+        val accelEngine = SmoothWheelScrollEngine()
+        var now = 1_000L
+        repeat(16) { i ->
+            accelEngine.onPulse(
+                direction = 1,
+                nowMs = now,
+                actualScrollPx = accelEngine.currentPx,
+                maxScrollPx = 50_000f,
+                baseStepPx = 40f,
+                isGliding = i > 0,
+                accelerationEnabled = true,
+            )
+            now += 60L
+        }
+
+        val linearEngine = SmoothWheelScrollEngine()
+        now = 1_000L
+        repeat(16) { i ->
+            linearEngine.onPulse(
+                direction = 1,
+                nowMs = now,
+                actualScrollPx = linearEngine.currentPx,
+                maxScrollPx = 50_000f,
+                baseStepPx = 40f,
+                isGliding = i > 0,
+                accelerationEnabled = false,
+            )
+            now += 60L
+        }
+
+        assertTrue(
+            accelEngine.targetPx > linearEngine.targetPx * 2.5f,
+            "Expected Spin-to-Fly target (${accelEngine.targetPx}) >> linear (${linearEngine.targetPx})",
+        )
+        assertEquals(WheelSensitivity.BALANCED, WheelSensitivity.fromName("unknown"))
+        assertEquals(WheelSensitivity.FAST, WheelSensitivity.BALANCED.next())
     }
 }

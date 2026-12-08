@@ -69,6 +69,12 @@ class SettingsViewModel(
     private val _wheelControlsEnabled = MutableStateFlow(true)
     val wheelControlsEnabled: StateFlow<Boolean> = _wheelControlsEnabled.asStateFlow()
 
+    private val _wheelSensitivity = MutableStateFlow(WheelSensitivity.BALANCED)
+    val wheelSensitivity: StateFlow<WheelSensitivity> = _wheelSensitivity.asStateFlow()
+
+    private val _wheelSpinAcceleration = MutableStateFlow(true)
+    val wheelSpinAcceleration: StateFlow<Boolean> = _wheelSpinAcceleration.asStateFlow()
+
     private val _dictCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val dictCounts: StateFlow<Map<String, Int>> = _dictCounts.asStateFlow()
 
@@ -91,6 +97,7 @@ class SettingsViewModel(
     val userBooks: StateFlow<List<LibraryBook>> = _userBooks.asStateFlow()
 
     private var settingsJob: Job? = null
+    private var wheelJob: Job? = null
     private var countsJob: Job? = null
     private var booksJob: Job? = null
 
@@ -113,6 +120,17 @@ class SettingsViewModel(
                 _onlineDictEnabled.value = snap.onlineDictEnabled
                 _pageMode.value = snap.pageMode
                 _wheelControlsEnabled.value = snap.wheelControlsEnabled
+            }
+        }
+
+        wheelJob?.cancel()
+        wheelJob = viewModelScope.launch {
+            combine(
+                repository.wheelSensitivityFlow,
+                repository.wheelSpinAccelerationFlow,
+            ) { sens, accel -> sens to accel }.collect { (sens, accel) ->
+                _wheelSensitivity.value = sens
+                _wheelSpinAcceleration.value = accel
             }
         }
 
@@ -153,6 +171,22 @@ class SettingsViewModel(
         _wheelControlsEnabled.value = next
         viewModelScope.launch {
             repository.setWheelControlsEnabled(next)
+        }
+    }
+
+    fun cycleWheelSensitivity() {
+        val next = _wheelSensitivity.value.next()
+        _wheelSensitivity.value = next
+        viewModelScope.launch {
+            repository.setWheelSensitivity(next)
+        }
+    }
+
+    fun toggleWheelSpinAcceleration() {
+        val next = !_wheelSpinAcceleration.value
+        _wheelSpinAcceleration.value = next
+        viewModelScope.launch {
+            repository.setWheelSpinAcceleration(next)
         }
     }
 
@@ -244,6 +278,8 @@ class SettingsScreen(
         val pdfDarkInvert by viewModel.pdfDarkInvert.collectAsState()
         val pageMode by viewModel.pageMode.collectAsState()
         val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
+        val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
+        val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
         val dictCounts by viewModel.dictCounts.collectAsState()
         val primaryDictId by viewModel.primaryDictId.collectAsState()
         val onlineDictEnabled by viewModel.onlineDictEnabled.collectAsState()
@@ -394,9 +430,9 @@ class SettingsScreen(
                                 )
                                 LightText(
                                     text = if (wheelControlsEnabled) {
-                                        "Click = next page/chapter, double-click = previous (no haptics). Scroll mode: turn wheel to glide smoothly."
+                                        "Click = next, 2× = prev, 3× = Wheel Mode. Scroll mode: turn wheel smoothly."
                                     } else {
-                                        "Off — wheel stays set to LightOS brightness & flashlight."
+                                        "Off — wheel stays set to LightOS brightness & flashlight. (3× still opens Wheel Mode.)"
                                     },
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
@@ -408,6 +444,76 @@ class SettingsScreen(
                                 label = if (wheelControlsEnabled) "On" else "Off",
                                 highlighted = wheelControlsEnabled,
                                 onClick = { viewModel.toggleWheelControls() },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 10.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { viewModel.cycleWheelSensitivity() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                LightText(
+                                    text = "Wheel Sensitivity",
+                                    variant = LightTextVariant.Subheading,
+                                )
+                                LightText(
+                                    text = "${wheelSensitivity.label} (${wheelSensitivity.stepDp.toInt()}dp/tick). Tap to adjust precision.",
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SettingsPill(
+                                label = wheelSensitivity.shortLabel,
+                                highlighted = false,
+                                onClick = { viewModel.cycleWheelSensitivity() },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 10.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { viewModel.toggleWheelSpinAcceleration() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                LightText(
+                                    text = "Spin-to-Fly Acceleration",
+                                    variant = LightTextVariant.Subheading,
+                                )
+                                LightText(
+                                    text = if (wheelSpinAcceleration) {
+                                        "On — slow clicks stay pinpoint; continuous spinning accelerates cleanly across long chapters."
+                                    } else {
+                                        "Off — constant step per tick regardless of spin speed."
+                                    },
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SettingsPill(
+                                label = if (wheelSpinAcceleration) "On" else "Off",
+                                highlighted = wheelSpinAcceleration,
+                                onClick = { viewModel.toggleWheelSpinAcceleration() },
                             )
                         }
 

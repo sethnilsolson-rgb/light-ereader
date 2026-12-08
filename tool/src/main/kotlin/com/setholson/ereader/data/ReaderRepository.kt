@@ -93,6 +93,14 @@ class ReaderRepository(
         map[KEY_WHEEL_CONTROLS_ENABLED]?.toBooleanStrictOrNull() ?: true
     }
 
+    val wheelSensitivityFlow: Flow<com.setholson.ereader.ui.WheelSensitivity> = settingsMap.map { map ->
+        com.setholson.ereader.ui.WheelSensitivity.fromName(map[KEY_WHEEL_SENSITIVITY])
+    }
+
+    val wheelSpinAccelerationFlow: Flow<Boolean> = settingsMap.map { map ->
+        map[KEY_WHEEL_SPIN_ACCELERATION]?.toBooleanStrictOrNull() ?: true
+    }
+
     val dictCountsFlow: Flow<Map<String, Int>> = database.dictDao().getCountsByDict().map { rows ->
         rows.associate { it.dictId to it.entryCount }
     }
@@ -143,6 +151,34 @@ class ReaderRepository(
     suspend fun toggleWheelControls(): Boolean = withContext(Dispatchers.IO) {
         val next = !getWheelControlsEnabledSync()
         database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_CONTROLS_ENABLED, next.toString()))
+        next
+    }
+
+    suspend fun getWheelSensitivitySync(): com.setholson.ereader.ui.WheelSensitivity = withContext(Dispatchers.IO) {
+        com.setholson.ereader.ui.WheelSensitivity.fromName(database.settingDao().getSettingSync(KEY_WHEEL_SENSITIVITY))
+    }
+
+    suspend fun setWheelSensitivity(sensitivity: com.setholson.ereader.ui.WheelSensitivity) = withContext(Dispatchers.IO) {
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_SENSITIVITY, sensitivity.name))
+    }
+
+    suspend fun cycleWheelSensitivity(): com.setholson.ereader.ui.WheelSensitivity = withContext(Dispatchers.IO) {
+        val next = getWheelSensitivitySync().next()
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_SENSITIVITY, next.name))
+        next
+    }
+
+    suspend fun getWheelSpinAccelerationSync(): Boolean = withContext(Dispatchers.IO) {
+        database.settingDao().getSettingSync(KEY_WHEEL_SPIN_ACCELERATION)?.toBooleanStrictOrNull() ?: true
+    }
+
+    suspend fun setWheelSpinAcceleration(enabled: Boolean) = withContext(Dispatchers.IO) {
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_SPIN_ACCELERATION, enabled.toString()))
+    }
+
+    suspend fun toggleWheelSpinAcceleration(): Boolean = withContext(Dispatchers.IO) {
+        val next = !getWheelSpinAccelerationSync()
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_SPIN_ACCELERATION, next.toString()))
         next
     }
 
@@ -720,6 +756,8 @@ class ReaderRepository(
         private const val KEY_PROGRESS_MODE = "progress_mode"
         private const val KEY_PDF_DARK_INVERT = "pdf_dark_invert"
         private const val KEY_WHEEL_CONTROLS_ENABLED = "wheel_controls_enabled_v2"
+        private const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
+        private const val KEY_WHEEL_SPIN_ACCELERATION = "wheel_spin_acceleration"
         private const val KEY_PDF_ROTATION_PREFIX = "pdf_rot_"
         private const val KEY_PDF_TEXT_MODE_PREFIX = "pdf_text_mode_"
         private const val KEY_PDF_EXTRACT_MODE_PREFIX = "pdf_extract_mode_"

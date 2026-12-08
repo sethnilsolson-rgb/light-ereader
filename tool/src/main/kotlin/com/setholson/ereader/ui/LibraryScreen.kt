@@ -1,5 +1,6 @@
 package com.setholson.ereader.ui
 
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,8 +17,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -120,10 +123,14 @@ class LibraryViewModel(
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private val _wheelSensitivity = MutableStateFlow(WheelSensitivity.BALANCED)
+    val wheelSensitivity: StateFlow<WheelSensitivity> = _wheelSensitivity.asStateFlow()
+
     private val manualRefreshTrigger = MutableStateFlow(0L)
     private var scanJob: Job? = null
     private var bookmarkJob: Job? = null
     private var noteJob: Job? = null
+    private var wheelJob: Job? = null
 
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
@@ -163,6 +170,16 @@ class LibraryViewModel(
                 rescan(progress)
             }
         }
+
+        wheelJob?.cancel()
+        wheelJob = viewModelScope.launch {
+            repository.wheelSensitivityFlow.collect { _wheelSensitivity.value = it }
+        }
+    }
+
+    fun setWheelSensitivity(sensitivity: WheelSensitivity) {
+        _wheelSensitivity.value = sensitivity
+        viewModelScope.launch { repository.setWheelSensitivity(sensitivity) }
     }
 
     fun refreshLibrary() {
@@ -214,6 +231,22 @@ class LibraryScreen(
         get() = LibraryViewModel::class.java
 
     private val isForegroundFlow = MutableStateFlow(true)
+    private val wheelBridge = WheelHardwareBridge()
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyDown(keyCode, event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyMultiple(keyCode, repeatCount)) return true
+        return super.onKeyMultiple(keyCode, repeatCount, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyUp(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
+    }
 
     override fun willShow() {
         super.willShow()
@@ -269,9 +302,234 @@ class LibraryScreen(
         val bookmarkCount by viewModel.bookmarkCount.collectAsState()
         val noteCount by viewModel.noteCount.collectAsState()
         val continueBookNoteCount by viewModel.continueBookNoteCount.collectAsState()
+        val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         var loadingToc by remember { mutableStateOf(false) }
 
+        // Triple-click Wheel Mode state
+        var wheelModeActive by remember { mutableStateOf(false) }
+        var wheelStep by remember { mutableStateOf("HOME") } // HOME, BOOKS, CHAPTERS, SENSITIVITY
+        var wheelSelectedIdx by remember { mutableIntStateOf(0) }
+        var wheelSelectedBook by remember { mutableStateOf<LibraryBook?>(null) }
+        var wheelBookChapters by remember { mutableStateOf<List<String>>(emptyList()) }
+        var wheelSensitivityDraftIdx by remember { mutableIntStateOf(wheelSensitivity.ordinal) }
+
         val userBooks = books.filter { !it.isBuiltIn }
+        LaunchedEffect(wheelModeActive) {
+            wheelBridge.captureTurns = wheelModeActive
+        }
+
+        val wheelItems: List<WheelDialItem> = when (wheelStep) {
+            "BOOKS" -> userBooks.map { b ->
+                WheelDialItem(
+                    id = "book_${b.id}",
+                    title = b.title,
+                    subtitle = b.author.takeIf { it.isNotBlank() } ?: b.format.badge,
+                    trailing = if (b.progressPercent > 0) "${b.progressPercent}%" else b.format.badge,
+                )
+            }
+            "CHAPTERS" -> buildList {
+                val b = wheelSelectedBook
+                if (b != null) {
+                    add(
+                        WheelDialItem(
+                            id = "resume_book",
+                            title = "Resume Reading",
+                            subtitle = if (b.progressPercent > 0) "${b.progressPercent}% read" else "Open where you left off",
+                            trailing = "›",
+                        )
+                    )
+                }
+                wheelBookChapters.forEachIndexed { idx, title ->
+                    add(
+                        WheelDialItem(
+                            id = "ch_$idx",
+                            title = title.ifBlank { "Chapter ${idx + 1}" },
+                            trailing = "#${idx + 1}",
+                        )
+                    )
+                }
+            }
+            else -> buildList {
+                continueBook?.let { recent ->
+                    add(
+                        WheelDialItem(
+                            id = "continue",
+                            title = "Continue Reading",
+                            subtitle = recent.title,
+                            trailing = if (recent.progressPercent > 0) "${recent.progressPercent}%" else "›",
+                        )
+                    )
+                }
+                add(
+                    WheelDialItem(
+                        id = "books",
+                        title = "Browse Library",
+                        subtitle = "${userBooks.size} ${if (userBooks.size == 1) "book" else "books"}",
+                        trailing = "›",
+                    )
+                )
+                add(
+                    WheelDialItem(
+                        id = "bookmarks",
+                        title = "Bookmarks & Notes",
+                        subtitle = "$noteCount notes · $bookmarkCount saved",
+                        trailing = "›",
+                    )
+                )
+                add(
+                    WheelDialItem(
+                        id = "classics",
+                        title = "Free Classics",
+                        subtitle = "19 offline books",
+                        trailing = "›",
+                    )
+                )
+                add(
+                    WheelDialItem(
+                        id = "wifi",
+                        title = "Wi-Fi Transfer",
+                        subtitle = "Upload EPUB, PDF, or TXT",
+                        trailing = "›",
+                    )
+                )
+                add(
+                    WheelDialItem(
+                        id = "sensitivity",
+                        title = "Wheel Sensitivity",
+                        subtitle = "Adjust scroll precision",
+                        trailing = wheelSensitivity.shortLabel,
+                    )
+                )
+                add(
+                    WheelDialItem(
+                        id = "settings",
+                        title = "Settings",
+                        subtitle = "Format, wheel & dictionaries",
+                        trailing = "›",
+                    )
+                )
+            }
+        }
+
+        fun activateWheelItem(item: WheelDialItem) {
+            when (wheelStep) {
+                "HOME" -> when (item.id) {
+                    "continue" -> continueBook?.let {
+                        wheelModeActive = false
+                        openBook(it)
+                    }
+                    "books" -> {
+                        wheelStep = "BOOKS"
+                        wheelSelectedIdx = 0
+                    }
+                    "bookmarks" -> {
+                        wheelModeActive = false
+                        navigateTo(screenFactory = { act -> BookmarksScreen(act) })
+                    }
+                    "classics" -> {
+                        wheelModeActive = false
+                        openAddBooks(AddBooksTab.CLASSICS)
+                    }
+                    "wifi" -> {
+                        wheelModeActive = false
+                        openAddBooks(AddBooksTab.WIFI)
+                    }
+                    "sensitivity" -> {
+                        wheelSensitivityDraftIdx = wheelSensitivity.ordinal
+                        wheelStep = "SENSITIVITY"
+                    }
+                    "settings" -> {
+                        wheelModeActive = false
+                        navigateTo(screenFactory = { act -> SettingsScreen(act) })
+                    }
+                }
+                "BOOKS" -> {
+                    val bookId = item.id.removePrefix("book_")
+                    val chosen = userBooks.firstOrNull { it.id == bookId } ?: return
+                    if (chosen.format == BookFormat.PDF) {
+                        wheelModeActive = false
+                        openBook(chosen)
+                    } else {
+                        wheelSelectedBook = chosen
+                        wheelBookChapters = emptyList()
+                        wheelStep = "CHAPTERS"
+                        wheelSelectedIdx = 0
+                        viewModel.loadChapterTitles(chosen) { titles ->
+                            wheelBookChapters = titles
+                        }
+                    }
+                }
+                "CHAPTERS" -> {
+                    val chosen = wheelSelectedBook ?: return
+                    if (item.id == "resume_book") {
+                        wheelModeActive = false
+                        openBook(chosen)
+                    } else {
+                        val idx = item.id.removePrefix("ch_").toIntOrNull() ?: 0
+                        wheelModeActive = false
+                        openBook(chosen, startPosition = idx)
+                    }
+                }
+            }
+        }
+
+        fun wheelGoBack() {
+            when (wheelStep) {
+                "CHAPTERS" -> {
+                    wheelStep = "BOOKS"
+                    wheelSelectedIdx = 0
+                }
+                "BOOKS", "SENSITIVITY" -> {
+                    wheelStep = "HOME"
+                    wheelSelectedIdx = 0
+                }
+                else -> wheelModeActive = false
+            }
+        }
+
+        WheelGestureEffect(
+            bridge = wheelBridge,
+            onTurnUp = {
+                if (!wheelModeActive) return@WheelGestureEffect
+                if (wheelStep == "SENSITIVITY") {
+                    wheelSensitivityDraftIdx = (wheelSensitivityDraftIdx - 1).coerceAtLeast(0)
+                } else if (wheelItems.isNotEmpty()) {
+                    wheelSelectedIdx = (wheelSelectedIdx - 1).coerceAtLeast(0)
+                }
+            },
+            onTurnDown = {
+                if (!wheelModeActive) return@WheelGestureEffect
+                if (wheelStep == "SENSITIVITY") {
+                    wheelSensitivityDraftIdx = (wheelSensitivityDraftIdx + 1).coerceAtMost(WheelSensitivity.entries.lastIndex)
+                } else if (wheelItems.isNotEmpty()) {
+                    wheelSelectedIdx = (wheelSelectedIdx + 1).coerceAtMost(wheelItems.lastIndex)
+                }
+            },
+            onSingleClick = {
+                if (!wheelModeActive) return@WheelGestureEffect
+                if (wheelStep == "SENSITIVITY") {
+                    val picked = WheelSensitivity.entries[wheelSensitivityDraftIdx.coerceIn(0, WheelSensitivity.entries.lastIndex)]
+                    viewModel.setWheelSensitivity(picked)
+                    wheelStep = "HOME"
+                    wheelSelectedIdx = 0
+                } else {
+                    wheelItems.getOrNull(wheelSelectedIdx.coerceIn(0, (wheelItems.size - 1).coerceAtLeast(0)))
+                        ?.let { activateWheelItem(it) }
+                }
+            },
+            onDoubleClick = {
+                if (wheelModeActive) wheelGoBack()
+            },
+            onTripleClick = {
+                if (wheelModeActive) {
+                    wheelModeActive = false
+                } else {
+                    wheelStep = "HOME"
+                    wheelSelectedIdx = 0
+                    wheelModeActive = true
+                }
+            },
+        )
         val partition = partitionHomeBooks(
             userBooks = userBooks,
             continueBookId = continueBook?.id,
@@ -487,6 +745,51 @@ class LibraryScreen(
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+
+                if (wheelModeActive) {
+                    if (wheelStep == "SENSITIVITY") {
+                        val entries = WheelSensitivity.entries
+                        val safeIdx = wheelSensitivityDraftIdx.coerceIn(0, entries.lastIndex)
+                        val cur = entries[safeIdx]
+                        WheelValueDial(
+                            title = "Wheel Sensitivity",
+                            stepHint = "E-READER · STEP 2 OF 2",
+                            valueText = cur.label,
+                            subtitle = "${cur.stepDp.toInt()} dp per tick",
+                            prevLabel = entries.getOrNull(safeIdx - 1)?.label,
+                            nextLabel = entries.getOrNull(safeIdx + 1)?.label,
+                            onConfirm = {
+                                viewModel.setWheelSensitivity(cur)
+                                wheelStep = "HOME"
+                                wheelSelectedIdx = 0
+                            },
+                            onBack = { wheelGoBack() },
+                            onExit = { wheelModeActive = false },
+                        )
+                    } else {
+                        val headerTitle = when (wheelStep) {
+                            "BOOKS" -> "Library"
+                            "CHAPTERS" -> wheelSelectedBook?.title ?: "Chapters"
+                            else -> "E-Reader"
+                        }
+                        val stepHint = when (wheelStep) {
+                            "BOOKS" -> "WHEEL MODE · PICK A BOOK"
+                            "CHAPTERS" -> "WHEEL MODE · PICK CHAPTER"
+                            else -> "WHEEL MODE · 3× TO EXIT"
+                        }
+                        WheelModeScaffold(
+                            title = headerTitle,
+                            stepHint = stepHint,
+                            items = wheelItems,
+                            selectedIndex = wheelSelectedIdx,
+                            onSelectIndex = { wheelSelectedIdx = it },
+                            onActivate = { activateWheelItem(it) },
+                            onBack = { wheelGoBack() },
+                            onExit = { wheelModeActive = false },
+                            emptyText = "No books in library yet.\nPress 2× to go back.",
+                        )
                     }
                 }
             }

@@ -121,6 +121,7 @@ internal class SmoothWheelScrollEngine(
         private set
     private var lastPulseAtMs: Long = 0L
     private var lastDirection: Int = 0
+    private var spinStreak: Int = 0
 
     val isSettled: Boolean
         get() = abs(targetPx - currentPx) < settleEpsilonPx &&
@@ -134,6 +135,7 @@ internal class SmoothWheelScrollEngine(
         baseStepPx: Float,
         isGliding: Boolean,
         maxLookaheadPx: Float = baseStepPx * 28f,
+        accelerationEnabled: Boolean = true,
     ): Boolean {
         if (direction == 0 || maxScrollPx <= 0f || baseStepPx <= 0f) return false
         val clampedActual = actualScrollPx.coerceIn(0f, maxScrollPx)
@@ -152,6 +154,7 @@ internal class SmoothWheelScrollEngine(
         if (reversed) {
             targetPx = currentPx
             velocityPxPerSec = 0f
+            spinStreak = 0
         }
 
         val dtMs = if (lastPulseAtMs > 0L && lastDirection == direction && !reversed) {
@@ -159,16 +162,42 @@ internal class SmoothWheelScrollEngine(
         } else {
             Long.MAX_VALUE
         }
-        val speedMultiplier = if (dtMs >= 160L) {
+
+        if (dtMs < 240L && !reversed) {
+            spinStreak = (spinStreak + 1).coerceAtMost(32)
+        } else {
+            spinStreak = 0
+        }
+
+        val speedMultiplier = if (!accelerationEnabled) {
             1.0f
         } else {
-            val t = ((160f - dtMs.toFloat()) / 140f).coerceIn(0f, 1f)
-            1.0f + (t * t) * 2.2f
+            val cadenceBoost = if (dtMs >= 160L) {
+                1.0f
+            } else {
+                val t = ((160f - dtMs.toFloat()) / 140f).coerceIn(0f, 1f)
+                1.0f + (t * t) * 2.0f
+            }
+            val cruiseBoost = if (spinStreak <= 3) {
+                1.0f
+            } else {
+                val s = ((spinStreak - 3).toFloat() / 14f).coerceIn(0f, 1f)
+                1.0f + (s * s) * 4.5f
+            }
+            (cadenceBoost * cruiseBoost).coerceAtMost(10.0f)
         }
+
+        val effectiveLookahead = if (accelerationEnabled && spinStreak > 3) {
+            val s = ((spinStreak - 3).toFloat() / 14f).coerceIn(0f, 1f)
+            maxOf(maxLookaheadPx, baseStepPx * (28f + s * 96f))
+        } else {
+            maxLookaheadPx
+        }
+
         val step = baseStepPx * speedMultiplier
         val rawTarget = targetPx + if (direction > 0) step else -step
-        val lookaheadMin = (currentPx - maxLookaheadPx).coerceAtLeast(0f)
-        val lookaheadMax = (currentPx + maxLookaheadPx).coerceAtMost(maxScrollPx)
+        val lookaheadMin = (currentPx - effectiveLookahead).coerceAtLeast(0f)
+        val lookaheadMax = (currentPx + effectiveLookahead).coerceAtMost(maxScrollPx)
         targetPx = rawTarget.coerceIn(lookaheadMin, lookaheadMax)
 
         lastPulseAtMs = nowMs
@@ -204,6 +233,7 @@ internal class SmoothWheelScrollEngine(
         targetPx = actualScrollPx
         velocityPxPerSec = 0f
         lastDirection = 0
+        spinStreak = 0
     }
 
     fun reset() {
@@ -212,6 +242,7 @@ internal class SmoothWheelScrollEngine(
         velocityPxPerSec = 0f
         lastPulseAtMs = 0L
         lastDirection = 0
+        spinStreak = 0
     }
 }
 
