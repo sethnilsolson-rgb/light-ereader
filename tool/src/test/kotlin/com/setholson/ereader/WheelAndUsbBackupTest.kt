@@ -11,10 +11,12 @@ import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_BUTTON_PRESS
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_TURN_DOWN
 import com.setholson.ereader.ui.LIGHT_KEYCODE_ROTARY_TURN_UP
 import com.setholson.ereader.ui.SmoothWheelScrollEngine
+import com.setholson.ereader.ui.findMatchingEReaderBookmark
 import com.setholson.ereader.ui.resolveEReaderWheelAction
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WheelAndUsbBackupTest {
@@ -135,23 +137,81 @@ class WheelAndUsbBackupTest {
         assertEquals(100f, engine.targetPx, 0.01f)
 
         val firstStep = engine.stepFrame(dtSec = 1f / 60f, maxScrollPx = 3_000f)
-        assertTrue(firstStep in 15f..35f, "Expected smooth first-frame step, got $firstStep")
+        assertTrue(firstStep in 3f..15f, "Expected gentle C1 first-frame step, got $firstStep")
 
         var total = firstStep
-        repeat(40) {
+        repeat(60) {
             if (!engine.isSettled) {
-                total += engine.stepFrame(dtSec = 1f / 60f, maxScrollPx = 3_000f)
+                val delta = engine.stepFrame(dtSec = 1f / 60f, maxScrollPx = 3_000f)
+                assertTrue(delta >= 0f, "Spring must not overshoot target, got delta=$delta")
+                total += delta
             }
         }
         assertTrue(engine.isSettled)
-        assertEquals(100f, total, 1.0f)
+        assertEquals(100f, total, 0.8f)
 
         engine.onPulse(1, 2_000L, 100f, 3_000f, 100f, isGliding = false)
         engine.onPulse(1, 2_030L, 100f, 3_000f, 100f, isGliding = true)
-        assertTrue(engine.targetPx > 250f)
+        assertTrue(engine.targetPx > 350f)
 
         engine.onPulse(-1, 2_060L, 100f, 3_000f, 100f, isGliding = true)
         assertEquals(0f, engine.targetPx, 0.01f)
+    }
+
+    @Test
+    fun bookmarkMatchingStaysSyncedAcrossNormalAndFullScreen() {
+        val bm = BookBookmarkEntity(
+            id = 10L,
+            bookId = "book-1",
+            bookTitle = "Moby Dick",
+            format = "EPUB",
+            positionIndex = 2,
+            positionLabel = "Chapter 3",
+            scrollPermille = 444,
+            snippet = "Call me Ishmael",
+        )
+        // Normal max=1350, scrollY=600 -> 444; Full-Screen max=950 (chromeDelta=400), scrollY=600 -> 632
+        val inFull = findMatchingEReaderBookmark(
+            bookmarks = listOf(bm),
+            isPagedMode = false,
+            pagePermilleStart = 0,
+            pagePermilleEnd = 1000,
+            isLastPage = false,
+            scrollPx = 600,
+            maxScrollPx = 950,
+            isFullScreen = true,
+            chromeDeltaPx = 400,
+        )
+        assertNotNull(inFull, "Bookmark saved in normal scroll must remain matched in full-screen")
+        assertEquals(10L, inFull.id)
+
+        val scrolledAway = findMatchingEReaderBookmark(
+            bookmarks = listOf(bm),
+            isPagedMode = false,
+            pagePermilleStart = 0,
+            pagePermilleEnd = 1000,
+            isLastPage = false,
+            scrollPx = 40,
+            maxScrollPx = 950,
+            isFullScreen = true,
+            chromeDeltaPx = 400,
+        )
+        assertNull(scrolledAway)
+
+        // Paged mode: bookmark at 444 matches repaginated full-screen page spanning 300..560
+        val onFullPage = findMatchingEReaderBookmark(
+            bookmarks = listOf(bm),
+            isPagedMode = true,
+            pagePermilleStart = 300,
+            pagePermilleEnd = 560,
+            isLastPage = false,
+            scrollPx = 0,
+            maxScrollPx = 0,
+            isFullScreen = true,
+            chromeDeltaPx = 400,
+        )
+        assertNotNull(onFullPage)
+        assertEquals(10L, onFullPage.id)
     }
 
     @Test

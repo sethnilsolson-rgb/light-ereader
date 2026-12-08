@@ -713,7 +713,11 @@ class PdfReaderViewModel(
         _pageBookmarks.value.minByOrNull { abs(it.scrollPermille - scrollPermille) }
             ?.takeIf { abs(it.scrollPermille - scrollPermille) <= BOOKMARK_PROXIMITY_PERMILLE }
 
-    fun toggleBookmarkAt(scrollPermille: Int, visibleSnippet: String) {
+    fun toggleBookmarkAt(
+        scrollPermille: Int,
+        visibleSnippet: String,
+        existingMatch: BookBookmarkEntity? = null,
+    ) {
         val total = _pageCount.value
         if (total <= 0) return
         val page = _pageIndex.value
@@ -726,7 +730,7 @@ class PdfReaderViewModel(
             "PDF Page ${page + 1}"
         }
         val snippet = visibleSnippet.ifBlank { fallbackSnippet }
-        val matching = findBookmarkNear(effectivePermille)
+        val matching = existingMatch ?: findBookmarkNear(effectivePermille)
 
         viewModelScope.launch {
             repository.toggleScrollBookmark(
@@ -1110,12 +1114,56 @@ class PdfReaderScreen(
             else -> readScrollModePermille()
         }
 
-        val isNearSavedBookmark by remember(textScrollState, pageBookmarks, isTextMode, pageMode, safeSubPageIndex, pagedPages, targetScrollPermille) {
-            derivedStateOf {
-                val target = if (isTextMode) readActiveTextPermille() else 0
-                pageBookmarks.any { abs(it.scrollPermille - target) <= BOOKMARK_PROXIMITY_PERMILLE }
+        var normalViewportHeightPx by remember { mutableIntStateOf(0) }
+        var fullViewportHeightPx by remember { mutableIntStateOf(0) }
+        LaunchedEffect(textViewportSize.height, isFullScreen) {
+            if (textViewportSize.height > 0) {
+                if (isFullScreen) fullViewportHeightPx = textViewportSize.height
+                else normalViewportHeightPx = textViewportSize.height
             }
         }
+        val defaultChromeDeltaPx = with(density) { 128.dp.roundToPx() }
+        val chromeDeltaPx = if (fullViewportHeightPx > normalViewportHeightPx && normalViewportHeightPx > 0) {
+            fullViewportHeightPx - normalViewportHeightPx
+        } else {
+            defaultChromeDeltaPx
+        }
+
+        val matchedBookmark by remember(
+            textScrollState,
+            pageBookmarks,
+            isTextMode,
+            pageMode,
+            safeSubPageIndex,
+            pagedPages,
+            targetScrollPermille,
+            isFullScreen,
+            chromeDeltaPx,
+        ) {
+            derivedStateOf {
+                if (!isTextMode) {
+                    pageBookmarks.minByOrNull { abs(it.scrollPermille) }
+                        ?.takeIf { abs(it.scrollPermille) <= BOOKMARK_PROXIMITY_PERMILLE }
+                        ?: pageBookmarks.firstOrNull()
+                } else {
+                    val pageStart = pagedPages.getOrNull(safeSubPageIndex)?.permilleStart ?: targetScrollPermille
+                    val pageEnd = pagedPages.getOrNull(safeSubPageIndex + 1)?.permilleStart ?: 1000
+                    val isLastPage = pagedPages.isEmpty() || safeSubPageIndex >= pagedPages.lastIndex
+                    findMatchingEReaderBookmark(
+                        bookmarks = pageBookmarks,
+                        isPagedMode = pageMode == ReaderPageMode.PAGED,
+                        pagePermilleStart = pageStart,
+                        pagePermilleEnd = pageEnd,
+                        isLastPage = isLastPage,
+                        scrollPx = textScrollState.value,
+                        maxScrollPx = textScrollState.maxValue,
+                        isFullScreen = isFullScreen,
+                        chromeDeltaPx = chromeDeltaPx,
+                    )
+                }
+            }
+        }
+        val isNearSavedBookmark = matchedBookmark != null
 
         var appliedScrollRequestToken by remember(pageIndex, isTextMode) { mutableLongStateOf(-1L) }
 
@@ -1388,7 +1436,7 @@ class PdfReaderScreen(
         val wheelPageCallbacks = remember { EReaderWheelPageCallbacks() }
         wheelPageCallbacks.goNext = { turnNextInTextMode() }
         wheelPageCallbacks.goPrev = { turnPrevInTextMode() }
-        val wheelScrollStepPx = with(density) { 34.dp.toPx() }
+        val wheelScrollStepPx = with(density) { 14.dp.toPx() }
         val wheelClickTracker = remember { EReaderWheelClickTracker() }
         val smoothWheelScroller = remember { SmoothWheelScrollEngine() }
         var pendingSingleWheelClickJob by remember { mutableStateOf<Job?>(null) }
@@ -1473,14 +1521,22 @@ class PdfReaderScreen(
                                                 dtSec = dtSec,
                                                 maxScrollPx = textScrollState.maxValue.toFloat(),
                                             )
-                                            if (abs(step) > 0.01f) {
-                                                val atTop = step < 0f && textScrollState.value <= 0
-                                                val atBottom = step > 0f && textScrollState.value >= textScrollState.maxValue
+                                            val desiredInt = smoothWheelScroller.currentPx.roundToInt()
+                                                .coerceIn(0, textScrollState.maxValue)
+                                            val intDelta = desiredInt - textScrollState.value
+                                            if (intDelta != 0) {
+                                                val atTop = intDelta < 0 && textScrollState.value <= 0
+                                                val atBottom = intDelta > 0 && textScrollState.value >= textScrollState.maxValue
                                                 if (atTop || atBottom) {
                                                     smoothWheelScroller.syncTo(textScrollState.value.toFloat())
                                                     break
                                                 }
-                                                scrollBy(step)
+                                                scrollBy(intDelta.toFloat())
+                                            } else if (abs(step) > 0.01f &&
+                                                ((step < 0f && textScrollState.value <= 0) || (step > 0f && textScrollState.value >= textScrollState.maxValue))
+                                            ) {
+                                                smoothWheelScroller.syncTo(textScrollState.value.toFloat())
+                                                break
                                             }
                                             if (smoothWheelScroller.isSettled) break
                                         }
@@ -1574,6 +1630,7 @@ class PdfReaderScreen(
                                     viewModel.toggleBookmarkAt(
                                         scrollPermille = readActiveTextPermille(),
                                         visibleSnippet = findVisibleTextSnippet(),
+                                        existingMatch = matchedBookmark,
                                     )
                                 },
                             ),
@@ -2323,18 +2380,6 @@ class PdfReaderScreen(
                         "Page ${pageIndex + 1}/$pageCount • $pct%"
                     }
                     val hudActions = buildList {
-                        add(
-                            FullScreenHudChipAction(
-                                label = if (isNearSavedBookmark) "★ Bookmarked" else "☆ Bookmark",
-                                highlighted = isNearSavedBookmark,
-                                onClick = {
-                                    viewModel.toggleBookmarkAt(
-                                        scrollPermille = readActiveTextPermille(),
-                                        visibleSnippet = findVisibleTextSnippet(),
-                                    )
-                                },
-                            )
-                        )
                         if (isTextMode) {
                             add(
                                 FullScreenHudChipAction(
@@ -2404,6 +2449,15 @@ class PdfReaderScreen(
                         title = bookTitle,
                         progressSummary = progressSummary,
                         isForeground = isForeground,
+                        bookmarkPainter = bookmarkPainter,
+                        isBookmarked = isNearSavedBookmark,
+                        onToggleBookmark = {
+                            viewModel.toggleBookmarkAt(
+                                scrollPermille = readActiveTextPermille(),
+                                visibleSnippet = findVisibleTextSnippet(),
+                                existingMatch = matchedBookmark,
+                            )
+                        },
                         actions = hudActions,
                         onExitFullScreen = {
                             showFullScreenHud = false

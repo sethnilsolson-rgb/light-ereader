@@ -352,7 +352,11 @@ class TextReaderViewModel(
         _chapterBookmarks.value.minByOrNull { abs(it.scrollPermille - scrollPermille) }
             ?.takeIf { abs(it.scrollPermille - scrollPermille) <= BOOKMARK_PROXIMITY_PERMILLE }
 
-    fun toggleBookmarkAt(scrollPermille: Int, visibleSnippet: String) {
+    fun toggleBookmarkAt(
+        scrollPermille: Int,
+        visibleSnippet: String,
+        existingMatch: BookBookmarkEntity? = null,
+    ) {
         val parsed = _book.value ?: return
         val idx = _chapterIndex.value
         val chapter = parsed.chapters.getOrNull(idx) ?: return
@@ -360,7 +364,7 @@ class TextReaderViewModel(
             ?: chapter.blocks.firstOrNull()?.text
             ?: ""
         val snippet = visibleSnippet.ifBlank { fallbackSnippet }
-        val matching = findBookmarkNear(scrollPermille)
+        val matching = existingMatch ?: findBookmarkNear(scrollPermille)
 
         viewModelScope.launch {
             repository.toggleScrollBookmark(
@@ -775,13 +779,50 @@ class TextReaderScreen(
             readScrollModePermille()
         }
 
-        // Filled bookmark icon whenever current viewport/page is right at a saved bookmark in this chapter
-        val isNearSavedBookmark by remember(scrollState, chapterBookmarks, pageMode, safePageIndex, pages, targetScrollPermille) {
-            derivedStateOf {
-                val permille = readActiveScrollPermille()
-                chapterBookmarks.any { abs(it.scrollPermille - permille) <= BOOKMARK_PROXIMITY_PERMILLE }
+        var normalViewportHeightPx by remember { mutableIntStateOf(0) }
+        var fullViewportHeightPx by remember { mutableIntStateOf(0) }
+        LaunchedEffect(viewportSize.height, isFullScreen) {
+            if (viewportSize.height > 0) {
+                if (isFullScreen) fullViewportHeightPx = viewportSize.height
+                else normalViewportHeightPx = viewportSize.height
             }
         }
+        val defaultChromeDeltaPx = with(density) { 128.dp.roundToPx() }
+        val chromeDeltaPx = if (fullViewportHeightPx > normalViewportHeightPx && normalViewportHeightPx > 0) {
+            fullViewportHeightPx - normalViewportHeightPx
+        } else {
+            defaultChromeDeltaPx
+        }
+
+        // Filled bookmark icon whenever current viewport/page matches a saved bookmark in this chapter
+        val matchedBookmark by remember(
+            scrollState,
+            chapterBookmarks,
+            pageMode,
+            safePageIndex,
+            pages,
+            targetScrollPermille,
+            isFullScreen,
+            chromeDeltaPx,
+        ) {
+            derivedStateOf {
+                val pageStart = pages.getOrNull(safePageIndex)?.permilleStart ?: targetScrollPermille
+                val pageEnd = pages.getOrNull(safePageIndex + 1)?.permilleStart ?: 1000
+                val isLastPage = pages.isEmpty() || safePageIndex >= pages.lastIndex
+                findMatchingEReaderBookmark(
+                    bookmarks = chapterBookmarks,
+                    isPagedMode = pageMode == ReaderPageMode.PAGED,
+                    pagePermilleStart = pageStart,
+                    pagePermilleEnd = pageEnd,
+                    isLastPage = isLastPage,
+                    scrollPx = scrollState.value,
+                    maxScrollPx = scrollState.maxValue,
+                    isFullScreen = isFullScreen,
+                    chromeDeltaPx = chromeDeltaPx,
+                )
+            }
+        }
+        val isNearSavedBookmark = matchedBookmark != null
 
         var appliedScrollRequestToken by remember(chapterIndex) { mutableLongStateOf(-1L) }
 
@@ -939,7 +980,7 @@ class TextReaderScreen(
         wheelPageCallbacks.goPrev = { turnPrevPageOrChapter() }
         val currentPageMode by rememberUpdatedState(pageMode)
         val currentWheelControlsEnabled by rememberUpdatedState(wheelControlsEnabled)
-        val wheelScrollStepPx = with(density) { 34.dp.toPx() }
+        val wheelScrollStepPx = with(density) { 14.dp.toPx() }
         val wheelClickTracker = remember { EReaderWheelClickTracker() }
         val smoothWheelScroller = remember { SmoothWheelScrollEngine() }
         var pendingSingleWheelClickJob by remember { mutableStateOf<Job?>(null) }
@@ -1016,14 +1057,22 @@ class TextReaderScreen(
                                                 dtSec = dtSec,
                                                 maxScrollPx = scrollState.maxValue.toFloat(),
                                             )
-                                            if (abs(step) > 0.01f) {
-                                                val atTop = step < 0f && scrollState.value <= 0
-                                                val atBottom = step > 0f && scrollState.value >= scrollState.maxValue
+                                            val desiredInt = smoothWheelScroller.currentPx.roundToInt()
+                                                .coerceIn(0, scrollState.maxValue)
+                                            val intDelta = desiredInt - scrollState.value
+                                            if (intDelta != 0) {
+                                                val atTop = intDelta < 0 && scrollState.value <= 0
+                                                val atBottom = intDelta > 0 && scrollState.value >= scrollState.maxValue
                                                 if (atTop || atBottom) {
                                                     smoothWheelScroller.syncTo(scrollState.value.toFloat())
                                                     break
                                                 }
-                                                scrollBy(step)
+                                                scrollBy(intDelta.toFloat())
+                                            } else if (abs(step) > 0.01f &&
+                                                ((step < 0f && scrollState.value <= 0) || (step > 0f && scrollState.value >= scrollState.maxValue))
+                                            ) {
+                                                smoothWheelScroller.syncTo(scrollState.value.toFloat())
+                                                break
                                             }
                                             if (smoothWheelScroller.isSettled) break
                                         }
@@ -1130,6 +1179,7 @@ class TextReaderScreen(
                                     viewModel.toggleBookmarkAt(
                                         scrollPermille = readActiveScrollPermille(),
                                         visibleSnippet = findVisibleSnippet(),
+                                        existingMatch = matchedBookmark,
                                     )
                                 },
                             ),
@@ -1627,18 +1677,6 @@ class TextReaderScreen(
                     val hudActions = buildList {
                         add(
                             FullScreenHudChipAction(
-                                label = if (isNearSavedBookmark) "★ Bookmarked" else "☆ Bookmark",
-                                highlighted = isNearSavedBookmark,
-                                onClick = {
-                                    viewModel.toggleBookmarkAt(
-                                        scrollPermille = readActiveScrollPermille(),
-                                        visibleSnippet = findVisibleSnippet(),
-                                    )
-                                },
-                            )
-                        )
-                        add(
-                            FullScreenHudChipAction(
                                 label = pageMode.chipLabel,
                                 highlighted = pageMode == ReaderPageMode.PAGED,
                                 onClick = { viewModel.togglePageMode(readActiveScrollPermille()) },
@@ -1695,6 +1733,15 @@ class TextReaderScreen(
                         title = currentChapter?.title ?: book?.title ?: "Reader",
                         progressSummary = progressSummary,
                         isForeground = isForeground,
+                        bookmarkPainter = bookmarkPainter,
+                        isBookmarked = isNearSavedBookmark,
+                        onToggleBookmark = {
+                            viewModel.toggleBookmarkAt(
+                                scrollPermille = readActiveScrollPermille(),
+                                visibleSnippet = findVisibleSnippet(),
+                                existingMatch = matchedBookmark,
+                            )
+                        },
                         actions = hudActions,
                         onExitFullScreen = {
                             showFullScreenHud = false

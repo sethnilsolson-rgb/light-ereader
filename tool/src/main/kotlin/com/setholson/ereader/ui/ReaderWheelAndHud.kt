@@ -19,12 +19,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.setholson.ereader.db.BookBookmarkEntity
+import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightThemeTokens
+import com.thelightphone.sdk.ui.LightTopBar
+import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.lightClickable
 import kotlin.math.abs
 import kotlin.math.exp
@@ -93,23 +98,33 @@ internal class EReaderWheelPageCallbacks {
 }
 
 /**
- * Critically-damped, frame-synced smooth scroll engine for the Light Phone III brightness wheel.
- * Accumulates rotary pulses into a bounded target offset and eases smoothly every display frame
- * with zero animation-restart stutter and instant direction reversal.
+ * Critically-damped 2nd-order spring scroll engine for the Light Phone III brightness wheel.
+ *
+ * Unlike a 1st-order exponential filter (which spikes velocity instantaneously on every rotary
+ * tick and feels "bumpy"), a closed-form critically-damped spring (zeta = 1.0) guarantees C1
+ * continuous velocity with zero overshoot:
+ * - Slow, deliberate clicks advance a fine sub-line step (~14dp) for pinpoint alignment right
+ *   above any line of text.
+ * - Continuous spinning smoothly accelerates via a quadratic cadence ramp with zero bumping.
+ * - Reversing direction cancels residual momentum immediately.
  */
 internal class SmoothWheelScrollEngine(
-    private val smoothingRate: Float = 16f,
-    private val settleEpsilonPx: Float = 0.75f,
+    private val springFrequency: Float = 24f,
+    private val settleEpsilonPx: Float = 0.4f,
+    private val settleVelocityPxPerSec: Float = 8f,
 ) {
     var currentPx: Float = 0f
         private set
     var targetPx: Float = 0f
         private set
+    var velocityPxPerSec: Float = 0f
+        private set
     private var lastPulseAtMs: Long = 0L
     private var lastDirection: Int = 0
 
     val isSettled: Boolean
-        get() = abs(targetPx - currentPx) < settleEpsilonPx
+        get() = abs(targetPx - currentPx) < settleEpsilonPx &&
+            abs(velocityPxPerSec) < settleVelocityPxPerSec
 
     fun onPulse(
         direction: Int,
@@ -118,23 +133,25 @@ internal class SmoothWheelScrollEngine(
         maxScrollPx: Float,
         baseStepPx: Float,
         isGliding: Boolean,
-        maxLookaheadPx: Float = baseStepPx * 18f,
+        maxLookaheadPx: Float = baseStepPx * 28f,
     ): Boolean {
         if (direction == 0 || maxScrollPx <= 0f || baseStepPx <= 0f) return false
         val clampedActual = actualScrollPx.coerceIn(0f, maxScrollPx)
         if (!isGliding) {
             currentPx = clampedActual
             targetPx = clampedActual
+            velocityPxPerSec = 0f
         } else {
             targetPx = targetPx.coerceIn(0f, maxScrollPx)
             currentPx = currentPx.coerceIn(0f, maxScrollPx)
         }
 
         val pendingDelta = targetPx - currentPx
-        val reversed = (direction > 0 && pendingDelta < -settleEpsilonPx) ||
-            (direction < 0 && pendingDelta > settleEpsilonPx)
+        val reversed = (direction > 0 && (pendingDelta < -settleEpsilonPx || velocityPxPerSec < -settleVelocityPxPerSec)) ||
+            (direction < 0 && (pendingDelta > settleEpsilonPx || velocityPxPerSec > settleVelocityPxPerSec))
         if (reversed) {
             targetPx = currentPx
+            velocityPxPerSec = 0f
         }
 
         val dtMs = if (lastPulseAtMs > 0L && lastDirection == direction && !reversed) {
@@ -142,10 +159,11 @@ internal class SmoothWheelScrollEngine(
         } else {
             Long.MAX_VALUE
         }
-        val speedMultiplier = when {
-            dtMs < 45L -> 1.6f
-            dtMs < 100L -> 1.3f
-            else -> 1.0f
+        val speedMultiplier = if (dtMs >= 160L) {
+            1.0f
+        } else {
+            val t = ((160f - dtMs.toFloat()) / 140f).coerceIn(0f, 1f)
+            1.0f + (t * t) * 2.2f
         }
         val step = baseStepPx * speedMultiplier
         val rawTarget = targetPx + if (direction > 0) step else -step
@@ -163,30 +181,111 @@ internal class SmoothWheelScrollEngine(
         targetPx = targetPx.coerceIn(0f, clampedMax)
         currentPx = currentPx.coerceIn(0f, clampedMax)
         val remaining = targetPx - currentPx
-        if (abs(remaining) < settleEpsilonPx) {
+        if (abs(remaining) < settleEpsilonPx && abs(velocityPxPerSec) < settleVelocityPxPerSec) {
             currentPx = targetPx
+            velocityPxPerSec = 0f
             return remaining
         }
         val safeDt = dtSec.coerceIn(0.001f, 0.05f)
-        val alpha = (1f - exp(-smoothingRate * safeDt)).coerceIn(0.05f, 1f)
-        val next = (currentPx + remaining * alpha).coerceIn(0f, clampedMax)
+        val displacement = currentPx - targetPx
+        val decay = exp(-springFrequency * safeDt)
+        val coeff = velocityPxPerSec + springFrequency * displacement
+        val nextDisplacement = (displacement + coeff * safeDt) * decay
+        val nextVelocity = (velocityPxPerSec - coeff * springFrequency * safeDt) * decay
+        val next = (targetPx + nextDisplacement).coerceIn(0f, clampedMax)
         val delta = next - currentPx
         currentPx = next
+        velocityPxPerSec = if (next <= 0f || next >= clampedMax) 0f else nextVelocity
         return delta
     }
 
     fun syncTo(actualScrollPx: Float) {
         currentPx = actualScrollPx
         targetPx = actualScrollPx
+        velocityPxPerSec = 0f
         lastDirection = 0
     }
 
     fun reset() {
         currentPx = 0f
         targetPx = 0f
+        velocityPxPerSec = 0f
         lastPulseAtMs = 0L
         lastDirection = 0
     }
+}
+
+/**
+ * Matches a saved bookmark against the live E-Reader viewport so Normal and Full-Screen
+ * bookmark indicators stay 100% synced even when chrome height changes `scrollState.maxValue`
+ * or repaginates Paged mode.
+ */
+internal fun findMatchingEReaderBookmark(
+    bookmarks: List<BookBookmarkEntity>,
+    isPagedMode: Boolean,
+    pagePermilleStart: Int,
+    pagePermilleEnd: Int,
+    isLastPage: Boolean,
+    scrollPx: Int,
+    maxScrollPx: Int,
+    isFullScreen: Boolean,
+    chromeDeltaPx: Int,
+    proximityPermille: Int = BOOKMARK_PROXIMITY_PERMILLE,
+): BookBookmarkEntity? {
+    if (bookmarks.isEmpty()) return null
+    if (isPagedMode) {
+        val byRange = bookmarks.firstOrNull { bm ->
+            if (isLastPage) {
+                bm.scrollPermille in pagePermilleStart..1000
+            } else {
+                bm.scrollPermille in pagePermilleStart until pagePermilleEnd.coerceAtLeast(pagePermilleStart + 1)
+            }
+        }
+        if (byRange != null) return byRange
+        return bookmarks
+            .filter { abs(it.scrollPermille - pagePermilleStart) <= proximityPermille }
+            .minByOrNull { abs(it.scrollPermille - pagePermilleStart) }
+    }
+
+    if (maxScrollPx <= 0) {
+        return bookmarks.firstOrNull()
+    }
+    val currentPermille = ((scrollPx.toLong() * 1000L) / maxScrollPx.toLong()).toInt().coerceIn(0, 1000)
+    val direct = bookmarks
+        .filter { abs(it.scrollPermille - currentPermille) <= proximityPermille }
+        .minByOrNull { abs(it.scrollPermille - currentPermille) }
+    if (direct != null) return direct
+
+    val safeDelta = chromeDeltaPx.coerceAtLeast(0)
+    if (safeDelta > 0) {
+        if (isFullScreen) {
+            val normalMax = maxScrollPx + safeDelta
+            val normalEquiv = ((scrollPx.toLong() * 1000L) / normalMax.toLong()).toInt().coerceIn(0, 1000)
+            val byNormal = bookmarks
+                .filter { abs(it.scrollPermille - normalEquiv) <= proximityPermille }
+                .minByOrNull { abs(it.scrollPermille - normalEquiv) }
+            if (byNormal != null) return byNormal
+            if (scrollPx >= maxScrollPx - 4) {
+                val byBottomClamp = bookmarks
+                    .filter { it.scrollPermille >= (normalEquiv - proximityPermille).coerceAtLeast(0) }
+                    .minByOrNull { abs(it.scrollPermille - currentPermille) }
+                if (byBottomClamp != null) return byBottomClamp
+            }
+        } else {
+            val fullMax = maxScrollPx - safeDelta
+            if (fullMax <= 0) {
+                val bySingleScreen = bookmarks.firstOrNull { it.scrollPermille <= proximityPermille }
+                if (bySingleScreen != null) return bySingleScreen
+            } else {
+                val fullEquiv = ((scrollPx.toLong() * 1000L) / fullMax.toLong()).toInt().coerceIn(0, 1000)
+                val byFull = bookmarks
+                    .filter { abs(it.scrollPermille - fullEquiv) <= proximityPermille }
+                    .minByOrNull { abs(it.scrollPermille - fullEquiv) }
+                if (byFull != null) return byFull
+            }
+        }
+    }
+    return null
 }
 
 /**
@@ -226,8 +325,8 @@ internal data class FullScreenHudChipAction(
 )
 
 /**
- * Floating 1-tap Full-Screen Quick HUD that overlays top progress + battery and bottom
- * quick controls without reflowing underlying text or pages.
+ * Floating 1-tap Full-Screen Quick HUD that overlays the exact same top-bar bookmark ribbon
+ * position + progress/battery on top and quick controls on bottom without reflowing text.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -235,6 +334,9 @@ internal fun BoxScope.FullScreenQuickHud(
     title: String,
     progressSummary: String,
     isForeground: Boolean,
+    bookmarkPainter: Painter,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
     actions: List<FullScreenHudChipAction>,
     onExitFullScreen: () -> Unit,
     onDismiss: () -> Unit,
@@ -242,49 +344,35 @@ internal fun BoxScope.FullScreenQuickHud(
     val colors = LightThemeTokens.colors
     val battery = rememberBatteryStatus(isForeground = isForeground)
     val batteryLabel = battery?.let { if (it.isCharging) "${it.percent}%+" else "${it.percent}%" }
+    val meta = if (batteryLabel != null) {
+        "$progressSummary • $batteryLabel"
+    } else {
+        progressSummary
+    }
 
-    // Top floating status bar
+    // Top floating bar — exact same LightTopBar layout & top-right bookmark ribbon as normal mode
     Column(
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .background(colors.background.copy(alpha = 0.96f))
+            .background(colors.background.copy(alpha = 0.97f))
             .pointerInput(Unit) { detectTapGestures {} },
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                LightText(
-                    text = title,
-                    variant = LightTextVariant.Detail,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val meta = if (batteryLabel != null) {
-                    "$progressSummary • $batteryLabel"
-                } else {
-                    progressSummary
-                }
-                LightText(
-                    text = meta,
-                    variant = LightTextVariant.Detail,
-                    lighten = true,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            HudPill(
-                label = "Exit Full",
-                highlighted = true,
+        LightTopBar(
+            leftButton = LightBarButton.Text(
+                text = "Exit Full",
                 onClick = onExitFullScreen,
-            )
-        }
+            ),
+            center = LightTopBarCenter.TwoLineDetail(
+                line1 = title,
+                line2 = meta,
+            ),
+            rightButton = LightBarButton.Icon(
+                painter = bookmarkPainter,
+                contentDescription = if (isBookmarked) "Bookmarked here" else "Bookmark this spot",
+                onClick = onToggleBookmark,
+            ),
+        )
         HorizontalDivider(
             color = colors.content.copy(alpha = 0.28f),
             thickness = 1.dp,
