@@ -207,6 +207,15 @@ class PdfReaderViewModel(
     private val _extractedBook = MutableStateFlow<CachedPdfTextBook?>(null)
     val extractedBook: StateFlow<CachedPdfTextBook?> = _extractedBook.asStateFlow()
 
+    private val _inlinePageBitmap = MutableStateFlow<Bitmap?>(null)
+    val inlinePageBitmap: StateFlow<Bitmap?> = _inlinePageBitmap.asStateFlow()
+
+    private val _inlinePageIndex = MutableStateFlow(-1)
+    val inlinePageIndex: StateFlow<Int> = _inlinePageIndex.asStateFlow()
+
+    private val _inlinePageLoading = MutableStateFlow(false)
+    val inlinePageLoading: StateFlow<Boolean> = _inlinePageLoading.asStateFlow()
+
     private val _extractionMode = MutableStateFlow(PdfExtractionMode.SMART_LAYOUT)
     val extractionMode: StateFlow<PdfExtractionMode> = _extractionMode.asStateFlow()
 
@@ -262,6 +271,7 @@ class PdfReaderViewModel(
     private var lastRenderedRotation = -1
     private var renderJob: Job? = null
     private var tileJob: Job? = null
+    private var inlinePageJob: Job? = null
     private var bookmarkJob: Job? = null
     private var notesJob: Job? = null
     private var extractionJob: Job? = null
@@ -420,7 +430,44 @@ class PdfReaderViewModel(
         _errorText.value = null
         dismissLookup()
         cancelNoteWordSelection()
+        loadInlineImageIfNeeded(safeIndex, book.pages.getOrNull(safeIndex))
         observeBookmarksAndSaveProgress(safeIndex, total, resolvedPermille)
+    }
+
+    private fun loadInlineImageIfNeeded(
+        safeIndex: Int,
+        page: com.setholson.ereader.data.CachedPdfTextPage?,
+    ) {
+        val needsInlineImage = page == null || page.blocks.isEmpty() || page.preferImageView
+        inlinePageJob?.cancel()
+        if (!needsInlineImage) {
+            _inlinePageBitmap.value = null
+            _inlinePageIndex.value = -1
+            _inlinePageLoading.value = false
+            return
+        }
+        if (_inlinePageIndex.value == safeIndex && _inlinePageBitmap.value != null) {
+            _inlinePageLoading.value = false
+            return
+        }
+        _inlinePageBitmap.value = null
+        _inlinePageIndex.value = safeIndex
+        _inlinePageLoading.value = true
+        inlinePageJob = viewModelScope.launch {
+            val res = repository.renderPdfPage(
+                bookId = bookId,
+                pageIndex = safeIndex,
+                targetWidthPx = 1080,
+                rotationDegrees = _rotationDegrees.value,
+            )
+            if (_pageIndex.value == safeIndex && _isTextMode.value) {
+                _inlinePageLoading.value = false
+                res.onSuccess { rendered ->
+                    _inlinePageBitmap.value = rendered.bitmap
+                    _inlinePageIndex.value = safeIndex
+                }
+            }
+        }
     }
 
     fun openPage(
@@ -561,6 +608,10 @@ class PdfReaderViewModel(
 
     fun exitTextMode() {
         dismissLookup()
+        inlinePageJob?.cancel()
+        _inlinePageBitmap.value = null
+        _inlinePageIndex.value = -1
+        _inlinePageLoading.value = false
         _isFullScreen.value = false
         _isTextMode.value = false
         viewModelScope.launch { repository.setPdfTextMode(bookId, false) }
@@ -1101,6 +1152,9 @@ class PdfReaderScreen(
         val extractionProgressText by viewModel.extractionProgressText.collectAsState()
         val textNotice by viewModel.textNotice.collectAsState()
         val extractedBook by viewModel.extractedBook.collectAsState()
+        val inlinePageBitmap by viewModel.inlinePageBitmap.collectAsState()
+        val inlinePageIndex by viewModel.inlinePageIndex.collectAsState()
+        val inlinePageLoading by viewModel.inlinePageLoading.collectAsState()
         val extractionMode by viewModel.extractionMode.collectAsState()
         val fontSize by viewModel.fontSize.collectAsState()
         val pageMode by viewModel.pageMode.collectAsState()
@@ -1125,6 +1179,12 @@ class PdfReaderScreen(
         var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
         val textPage = extractedBook?.pages?.getOrNull(pageIndex)
+        var forceShowTextOnImagePage by remember(pageIndex, isTextMode) { mutableStateOf(false) }
+        val showInlineImageInTextMode = isTextMode && (
+            textPage == null ||
+                textPage.blocks.isEmpty() ||
+                (textPage.preferImageView && !forceShowTextOnImagePage)
+            )
         val textScrollState = rememberScrollState()
         val blockOffsets = remember(pageIndex, fontSize, isTextMode) { mutableStateMapOf<Int, Int>() }
 
@@ -1339,7 +1399,7 @@ class PdfReaderScreen(
         val hasNext = pageCount > 0 && pageIndex < pageCount - 1
 
         fun turnNextInTextMode() {
-            if (pageMode == ReaderPageMode.PAGED) {
+            if (!showInlineImageInTextMode && pageMode == ReaderPageMode.PAGED) {
                 if (safeSubPageIndex < pagedPages.lastIndex) {
                     val nextIdx = safeSubPageIndex + 1
                     currentSubPageIndex = nextIdx
@@ -1354,7 +1414,7 @@ class PdfReaderScreen(
         }
 
         fun turnPrevInTextMode() {
-            if (pageMode == ReaderPageMode.PAGED) {
+            if (!showInlineImageInTextMode && pageMode == ReaderPageMode.PAGED) {
                 if (safeSubPageIndex > 0) {
                     val prevIdx = safeSubPageIndex - 1
                     currentSubPageIndex = prevIdx
@@ -1503,6 +1563,7 @@ class PdfReaderScreen(
         LaunchedEffect(
             effectiveWheelControlsEnabled,
             isTextMode,
+            showInlineImageInTextMode,
             pageMode,
             isOverlayOpen,
             isSelectingNoteWords,
@@ -1511,7 +1572,7 @@ class PdfReaderScreen(
             readerWheelMenuOpen,
         ) {
             wheelEnabledSnapshot = effectiveWheelControlsEnabled
-            isPagedLikeModeSnapshot = !isTextMode || pageMode == ReaderPageMode.PAGED
+            isPagedLikeModeSnapshot = !isTextMode || showInlineImageInTextMode || pageMode == ReaderPageMode.PAGED
             wheelOverlayBlockedSnapshot = isOverlayOpen || isSelectingNoteWords || isExtractingText || composingNote != null
             readerWheelMenuOpenSnapshot = readerWheelMenuOpen
         }
@@ -1888,23 +1949,18 @@ class PdfReaderScreen(
                             thickness = 1.dp,
                         )
                     } else if (!hideChrome) {
-                        BatteryTopBar(
-                            leftButton = LightBarButton.LightIcon(
-                                icon = LightIcons.BACK,
-                                onClick = { goBack() },
-                            ),
-                            center = LightTopBarCenter.Text(bookTitle),
-                            rightButton = LightBarButton.Icon(
-                                painter = bookmarkPainter,
-                                contentDescription = if (isNearSavedBookmark) "Bookmarked here" else "Bookmark this spot",
-                                onClick = {
-                                    viewModel.toggleBookmarkAt(
-                                        scrollPermille = readActiveTextPermille(),
-                                        visibleSnippet = findVisibleTextSnippet(),
-                                        existingMatch = matchedBookmark,
-                                    )
-                                },
-                            ),
+                        ReaderTopBar(
+                            title = bookTitle,
+                            bookmarkPainter = bookmarkPainter,
+                            isBookmarked = isNearSavedBookmark,
+                            onToggleBookmark = {
+                                viewModel.toggleBookmarkAt(
+                                    scrollPermille = readActiveTextPermille(),
+                                    visibleSnippet = findVisibleTextSnippet(),
+                                    existingMatch = matchedBookmark,
+                                )
+                            },
+                            onLeftAction = { goBack() },
                             isForeground = isForeground,
                             modifier = Modifier.padding(bottom = 0.25f.gridUnitsAsDp()),
                         )
@@ -2199,37 +2255,81 @@ class PdfReaderScreen(
                                         )
                                     },
                             ) {
-                                if (textPage == null || textPage.blocks.isEmpty()) {
-                                    Box(
+                                if (showInlineImageInTextMode) {
+                                    val activeInlineBmp = inlinePageBitmap?.takeIf { inlinePageIndex == pageIndex }
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(2f.gridUnitsAsDp()),
-                                        contentAlignment = Alignment.Center,
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            LightText(
-                                                text = "No text on page ${pageIndex + 1}",
-                                                variant = LightTextVariant.Subheading,
-                                            )
-                                            LightText(
-                                                text = "This page may be a cover, diagram, or blank page.",
-                                                variant = LightTextVariant.Detail,
-                                                lighten = true,
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            when {
+                                                activeInlineBmp != null -> {
+                                                    val inlineImageBitmap = remember(activeInlineBmp) {
+                                                        activeInlineBmp.asImageBitmap()
+                                                    }
+                                                    Image(
+                                                        bitmap = inlineImageBitmap,
+                                                        contentDescription = "PDF Page ${pageIndex + 1} image",
+                                                        contentScale = ContentScale.Fit,
+                                                        colorFilter = if (invertColors) INVERT_COLOR_FILTER else null,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                }
+                                                inlinePageLoading -> {
+                                                    LightText(
+                                                        text = "Loading page image...",
+                                                        variant = LightTextVariant.Detail,
+                                                        lighten = true,
+                                                    )
+                                                }
+                                                else -> {
+                                                    Column(
+                                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    ) {
+                                                        LightText(
+                                                            text = "Visual page ${pageIndex + 1}",
+                                                            variant = LightTextVariant.Subheading,
+                                                        )
+                                                        PdfControlChip(
+                                                            label = "Open Page View",
+                                                            highlighted = false,
+                                                            onClick = { viewModel.exitTextMode() },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (!hideChrome) {
+                                            Row(
+                                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
                                                 PdfControlChip(
-                                                    label = "View PDF Page",
+                                                    label = "Inv",
+                                                    highlighted = invertColors,
+                                                    onClick = { viewModel.toggleInvert() },
+                                                )
+                                                PdfControlChip(
+                                                    label = "Zoom Page",
                                                     highlighted = false,
                                                     onClick = { viewModel.exitTextMode() },
                                                 )
-                                                PdfControlChip(
-                                                    label = "Retry Text",
-                                                    highlighted = false,
-                                                    onClick = { viewModel.reextractWithMode(extractionMode) },
-                                                )
+                                                if (textPage != null && textPage.blocks.isNotEmpty()) {
+                                                    PdfControlChip(
+                                                        label = "Show Text",
+                                                        highlighted = false,
+                                                        onClick = { forceShowTextOnImagePage = true },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -2244,7 +2344,7 @@ class PdfReaderScreen(
                                             ),
                                     ) {
                                         currentSubPage?.slices?.forEach { slice ->
-                                            val fullBlockText = textPage.blocks.getOrNull(slice.sourceIndex)?.text ?: slice.text
+                                            val fullBlockText = textPage?.blocks?.getOrNull(slice.sourceIndex)?.text ?: slice.text
                                             if (slice.isHeading) {
                                                 LightText(
                                                     text = slice.text,
@@ -2316,7 +2416,7 @@ class PdfReaderScreen(
                                     ) {
                                         Spacer(modifier = Modifier.height(10.dp))
 
-                                        textPage.blocks.forEachIndexed { idx, block ->
+                                        textPage?.blocks.orEmpty().forEachIndexed { idx, block ->
                                             val trackOffsetModifier = Modifier.onGloballyPositioned { coords ->
                                                 blockOffsets[idx] = coords.positionInParent().y.roundToInt()
                                             }
@@ -2576,7 +2676,7 @@ class PdfReaderScreen(
 
                     // Bottom Page Navigation Bar (hidden in Full Screen)
                     if (!hideChrome) {
-                        val isTextPaged = isTextMode && pageMode == ReaderPageMode.PAGED && pagedPages.isNotEmpty()
+                        val isTextPaged = isTextMode && !showInlineImageInTextMode && pageMode == ReaderPageMode.PAGED && pagedPages.isNotEmpty()
                         val canGoBack = if (isTextPaged) safeSubPageIndex > 0 || hasPrev else hasPrev
                         val canGoForward = if (isTextPaged) safeSubPageIndex < pagedPages.lastIndex || hasNext else hasNext
 
@@ -2674,6 +2774,15 @@ class PdfReaderScreen(
                                     onClick = { viewModel.cycleFontSize(readActiveTextPermille()) },
                                 )
                             )
+                            if (showInlineImageInTextMode) {
+                                add(
+                                    FullScreenHudChipAction(
+                                        label = if (invertColors) "Inv On" else "Inv Off",
+                                        highlighted = invertColors,
+                                        onClick = { viewModel.toggleInvert() },
+                                    )
+                                )
+                            }
                         } else {
                             add(
                                 FullScreenHudChipAction(

@@ -1,5 +1,6 @@
 package com.setholson.ereader.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -12,24 +13,31 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.setholson.ereader.db.BookBookmarkEntity
-import com.thelightphone.sdk.ui.LightBarButton
+import com.thelightphone.sdk.ui.LightIcon
+import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightThemeTokens
-import com.thelightphone.sdk.ui.LightTopBar
-import com.thelightphone.sdk.ui.LightTopBarCenter
+import com.thelightphone.sdk.ui.designVerticalPxToSp
+import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 import kotlin.math.abs
 import kotlin.math.exp
@@ -357,8 +365,155 @@ internal data class FullScreenHudChipAction(
 )
 
 /**
- * Floating 1-tap Full-Screen Quick HUD that overlays the exact same top-bar bookmark ribbon
- * position + progress/battery on top and quick controls on bottom without reflowing text.
+ * Non-overlapping reader top bar with left-ergonomic controls:
+ * - Left: Back icon (or `"Exit"` text in Full-Screen HUD) + Bookmark ribbon icon
+ * - Center (`Modifier.weight(1f)`): Single-line or two-line ellipsized title that can NEVER
+ *   overlap the left controls or right battery badge regardless of title length
+ * - Right: Compact battery percentage badge (when available)
+ */
+@Composable
+internal fun ReaderTopBar(
+    title: String,
+    bookmarkPainter: Painter,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
+    onLeftAction: () -> Unit,
+    modifier: Modifier = Modifier,
+    leftActionText: String? = null,
+    subtitle: String? = null,
+    isForeground: Boolean = true,
+) {
+    val barHeight = 3f.gridUnitsAsDp()
+    val horizontalPadding = 1f.gridUnitsAsDp()
+    val colors = LightThemeTokens.colors
+    val typography = LightThemeTokens.typography
+    val battery = rememberBatteryStatus(isForeground = isForeground)
+    val badgeStyle = typography.detail.copy(
+        fontSize = (typography.detail.fontSize.value * 0.88f).designVerticalPxToSp(),
+        fontWeight = if ((battery?.percent ?: 100) <= 15) FontWeight.Medium else FontWeight.Normal,
+        color = colors.content.copy(alpha = if ((battery?.percent ?: 100) <= 15) 1f else 0.72f),
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(barHeight)
+            .padding(horizontal = horizontalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Left cluster: Back / Exit + Bookmark icon (both comfortably on the left side)
+        if (leftActionText != null) {
+            Box(
+                modifier = Modifier
+                    .height(barHeight)
+                    .lightClickable(onClick = onLeftAction)
+                    .padding(end = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                LightText(
+                    text = leftActionText,
+                    variant = LightTextVariant.Fine,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .height(barHeight)
+                    .lightClickable(onClick = onLeftAction)
+                    .padding(end = 4.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                LightIcon(
+                    icon = LightIcons.BACK,
+                    size = 2f,
+                    contentDescription = "Back",
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .height(barHeight)
+                .lightClickable(onClick = onToggleBookmark)
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = bookmarkPainter,
+                contentDescription = if (isBookmarked) "Bookmarked here" else "Bookmark this spot",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(2f.gridUnitsAsDp()),
+            )
+        }
+
+        // Center: Strictly bounded by weight(1f) so long titles ellipsize cleanly without overlap
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(barHeight)
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (subtitle != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    LightText(
+                        text = title,
+                        variant = LightTextVariant.Detail,
+                        align = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    LightText(
+                        text = subtitle,
+                        variant = LightTextVariant.Detail,
+                        lighten = true,
+                        align = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                LightText(
+                    text = title,
+                    variant = LightTextVariant.Fine,
+                    align = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        // Right: Clean battery percentage badge (or compact spacer when unavailable)
+        if (battery != null) {
+            val badgeText = if (battery.isCharging) "${battery.percent}%+" else "${battery.percent}%"
+            Box(
+                modifier = Modifier
+                    .height(barHeight)
+                    .padding(start = 2.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Text(
+                    text = badgeText,
+                    style = badgeStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+    }
+}
+
+/**
+ * Floating 1-tap Full-Screen Quick HUD that overlays the non-overlapping top bar
+ * (Exit + Bookmark on the left, bounded Title + Progress in center, Battery on right)
+ * and quick controls on bottom without reflowing text.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -374,15 +529,8 @@ internal fun BoxScope.FullScreenQuickHud(
     onDismiss: () -> Unit,
 ) {
     val colors = LightThemeTokens.colors
-    val battery = rememberBatteryStatus(isForeground = isForeground)
-    val batteryLabel = battery?.let { if (it.isCharging) "${it.percent}%+" else "${it.percent}%" }
-    val meta = if (batteryLabel != null) {
-        "$progressSummary • $batteryLabel"
-    } else {
-        progressSummary
-    }
 
-    // Top floating bar — exact same LightTopBar layout & top-right bookmark ribbon as normal mode
+    // Top floating bar — Exit + Bookmark on left, bounded title/progress in center, battery on right
     Column(
         modifier = Modifier
             .align(Alignment.TopCenter)
@@ -390,20 +538,15 @@ internal fun BoxScope.FullScreenQuickHud(
             .background(colors.background.copy(alpha = 0.97f))
             .pointerInput(Unit) { detectTapGestures {} },
     ) {
-        LightTopBar(
-            leftButton = LightBarButton.Text(
-                text = "Exit Full",
-                onClick = onExitFullScreen,
-            ),
-            center = LightTopBarCenter.TwoLineDetail(
-                line1 = title,
-                line2 = meta,
-            ),
-            rightButton = LightBarButton.Icon(
-                painter = bookmarkPainter,
-                contentDescription = if (isBookmarked) "Bookmarked here" else "Bookmark this spot",
-                onClick = onToggleBookmark,
-            ),
+        ReaderTopBar(
+            title = title,
+            subtitle = progressSummary,
+            leftActionText = "Exit",
+            onLeftAction = onExitFullScreen,
+            bookmarkPainter = bookmarkPainter,
+            isBookmarked = isBookmarked,
+            onToggleBookmark = onToggleBookmark,
+            isForeground = isForeground,
         )
         HorizontalDivider(
             color = colors.content.copy(alpha = 0.28f),

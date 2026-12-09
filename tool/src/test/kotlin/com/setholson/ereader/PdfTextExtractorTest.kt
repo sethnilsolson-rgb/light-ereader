@@ -374,6 +374,274 @@ class PdfTextExtractorTest {
         assertEquals("Emitted first in stream.", topDownRes.book.pages[0].blocks[1].text)
     }
 
+    @Test
+    fun respectsRealFontWidthsAndTightKerningWithoutSplittingWords() {
+        // Wide custom glyphs (700 units each) where naive width estimation would under-predict endX
+        // and falsely insert spaces between consecutive positioned runs, plus tight TJ kerning (-195).
+        val widths = (32..122).joinToString(" ") { code ->
+            if (code == 32) "280" else "700"
+        }
+        // "Wonder" = 6 * 700 * 12 / 1000 = 50.4 pt -> next chunk at x = 72 + 50.4 = 122.4 ("ful")
+        val content = """
+            BT
+            /F1 12 Tf
+            1 0 0 1 72 720 Tm
+            (Wonder) Tj
+            1 0 0 1 122.4 720 Tm
+            (ful) Tj
+            1 0 0 1 150.0 720 Tm
+            [(A) -195 (V) -195 (enue) -280 (works) -280 (cleanly.)] TJ
+            ET
+        """.trimIndent()
+
+        val pdf = buildSimplePdf(
+            objects = listOf(
+                1 to "<< /Type /Catalog /Pages 2 0 R >>",
+                2 to "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R >> >> >>",
+                3 to "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+                4 to "<< /Type /Font /Subtype /Type1 /BaseFont /WideSerif /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 122 /Widths [$widths] >>",
+                5 to streamObject(content.toByteArray(Charsets.ISO_8859_1), compress = false),
+            ),
+            rootObj = 1,
+        )
+
+        val result = assertIs<PdfTextExtractionResult.Success>(PdfTextExtractor.extractBytes(pdf))
+        val text = result.book.pages[0].blocks.joinToString(" ") { it.text }
+        assertTrue(text.contains("Wonderful"), "Wide glyph word must not be split, got: $text")
+        assertTrue(text.contains("AVenue works cleanly."), "Tight TJ kerning (-195) must not split word, got: $text")
+    }
+
+    @Test
+    fun mergesDropCapAndCollapsesTrackedHeadingLetters() {
+        val content = """
+            BT
+            /F1 16 Tf
+            1 0 0 1 72 740 Tm
+            (C H A P T E R) Tj
+            /F1 34 Tf
+            1 0 0 1 72 676 Tm
+            (T) Tj
+            /F1 12 Tf
+            1 0 0 1 96 694 Tm
+            (he morning sun rose quietly) Tj
+            1 0 0 1 96 678 Tm
+            (over the eastern ridge.) Tj
+            ET
+        """.trimIndent()
+
+        val pdf = buildSimplePdf(
+            objects = listOf(
+                1 to "<< /Type /Catalog /Pages 2 0 R >>",
+                2 to "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R >> >> >>",
+                3 to "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+                4 to "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>",
+                5 to streamObject(content.toByteArray(Charsets.ISO_8859_1), compress = false),
+            ),
+            rootObj = 1,
+        )
+
+        val result = assertIs<PdfTextExtractionResult.Success>(PdfTextExtractor.extractBytes(pdf))
+        val blocks = result.book.pages[0].blocks
+        assertEquals("CHAPTER", blocks[0].text)
+        assertTrue(blocks[0].isHeading)
+        assertTrue(
+            blocks[1].text.startsWith("The morning sun rose quietly"),
+            "Drop cap should merge directly with opening word, got: ${blocks[1].text}",
+        )
+    }
+
+    @Test
+    fun keepsBoldAndFauxBoldHeadingsSeparateFromBodySentencesWhilePreservingInlineBold() {
+        val content = """
+            BT
+            /F2 12 Tf
+            1 0 0 1 72 740 Tm
+            (The Power of Small Steps) Tj
+            /F1 12 Tf
+            1 0 0 1 72 724 Tm
+            (Consistency beats intensity when building a habit.) Tj
+            1 0 0 1 72 708 Tm
+            (You must focus on ) Tj
+            /F2 12 Tf
+            (daily) Tj
+            /F1 12 Tf
+            ( progress every morning.) Tj
+            1 0 0 1 72 676 Tm
+            (A Faux Bold Subheading) Tj
+            1 0 0 1 72.3 676 Tm
+            (A Faux Bold Subheading) Tj
+            1 0 0 1 72 660 Tm
+            (This sentence follows right underneath with normal spacing.) Tj
+            ET
+        """.trimIndent()
+
+        val pdf = buildSimplePdf(
+            objects = listOf(
+                1 to "<< /Type /Catalog /Pages 2 0 R >>",
+                2 to "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>",
+                3 to "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+                4 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+                5 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+                6 to streamObject(content.toByteArray(Charsets.ISO_8859_1), compress = false),
+            ),
+            rootObj = 1,
+        )
+
+        val result = assertIs<PdfTextExtractionResult.Success>(PdfTextExtractor.extractBytes(pdf))
+        val blocks = result.book.pages[0].blocks
+        assertEquals(4, blocks.size, "Expected 2 headings + 2 body paragraphs, got: $blocks")
+        assertEquals("The Power of Small Steps", blocks[0].text)
+        assertTrue(blocks[0].isHeading, "Same-size bold heading should be marked isHeading")
+        assertTrue(
+            blocks[1].text.contains("Consistency beats intensity") && blocks[1].text.contains("daily progress"),
+            "Inline bold word must remain inside body paragraph, got: ${blocks[1].text}",
+        )
+        assertEquals("A Faux Bold Subheading", blocks[2].text)
+        assertTrue(blocks[2].isHeading, "Double-stamped faux-bold heading should be marked isHeading")
+        assertEquals("This sentence follows right underneath with normal spacing.", blocks[3].text)
+    }
+
+    @Test
+    fun formatsMultiColumnTableCleanlyRowByRowInsteadOfMashing() {
+        val content = """
+            BT
+            /F1 12 Tf
+            1 0 0 1 72 740 Tm
+            (Here is the pricing summary before the table.) Tj
+            /F2 11 Tf
+            1 0 0 1 72 700 Tm
+            (Plan) Tj
+            1 0 0 1 200 700 Tm
+            (Price) Tj
+            1 0 0 1 320 700 Tm
+            (Storage) Tj
+            /F1 11 Tf
+            1 0 0 1 72 682 Tm
+            (Basic) Tj
+            1 0 0 1 200 682 Tm
+            ($9/mo) Tj
+            1 0 0 1 320 682 Tm
+            (50 GB) Tj
+            1 0 0 1 72 664 Tm
+            (Pro) Tj
+            1 0 0 1 200 664 Tm
+            ($19/mo) Tj
+            1 0 0 1 320 664 Tm
+            (500 GB) Tj
+            1 0 0 1 72 620 Tm
+            (Closing note below the table.) Tj
+            ET
+        """.trimIndent()
+
+        val pdf = buildSimplePdf(
+            objects = listOf(
+                1 to "<< /Type /Catalog /Pages 2 0 R >>",
+                2 to "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>",
+                3 to "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+                4 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+                5 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+                6 to streamObject(content.toByteArray(Charsets.ISO_8859_1), compress = false),
+            ),
+            rootObj = 1,
+        )
+
+        val result = assertIs<PdfTextExtractionResult.Success>(
+            PdfTextExtractor.extractBytes(pdf, com.setholson.ereader.data.PdfExtractionMode.SMART_LAYOUT)
+        )
+        val blocks = result.book.pages[0].blocks
+        assertTrue(blocks.any { it.isHeading && it.text == "Plan | Price | Storage" }, "Expected table header row, got: $blocks")
+        assertTrue(blocks.any { it.text.contains("Basic") && it.text.contains("$9/mo") && it.text.contains("50 GB") }, "Expected Basic row intact, got: $blocks")
+        assertTrue(blocks.any { it.text.contains("Pro") && it.text.contains("$19/mo") && it.text.contains("500 GB") }, "Expected Pro row intact, got: $blocks")
+        assertEquals("Closing note below the table.", blocks.last().text)
+    }
+
+    @Test
+    fun replacesChartAxisTickSoupWithCleanChartPlaceholderKeepingTitle() {
+        val content = """
+            BT
+            /F2 13 Tf
+            1 0 0 1 72 740 Tm
+            (Figure 2: Quarterly Revenue Growth) Tj
+            /F1 9 Tf
+            1 0 0 1 72 700 Tm
+            (100%) Tj
+            1 0 0 1 72 680 Tm
+            (75%) Tj
+            1 0 0 1 72 660 Tm
+            (50%) Tj
+            1 0 0 1 72 640 Tm
+            (25%) Tj
+            1 0 0 1 72 620 Tm
+            (0%) Tj
+            1 0 0 1 130 605 Tm
+            (Q1) Tj
+            1 0 0 1 200 605 Tm
+            (Q2) Tj
+            1 0 0 1 270 605 Tm
+            (Q3) Tj
+            1 0 0 1 340 605 Tm
+            (Q4) Tj
+            ET
+        """.trimIndent()
+
+        val pdf = buildSimplePdf(
+            objects = listOf(
+                1 to "<< /Type /Catalog /Pages 2 0 R >>",
+                2 to "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>",
+                3 to "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+                4 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+                5 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+                6 to streamObject(content.toByteArray(Charsets.ISO_8859_1), compress = false),
+            ),
+            rootObj = 1,
+        )
+
+        val result = assertIs<PdfTextExtractionResult.Success>(
+            PdfTextExtractor.extractBytes(pdf, com.setholson.ereader.data.PdfExtractionMode.SMART_LAYOUT)
+        )
+        val texts = result.book.pages[0].blocks.map { it.text }
+        assertTrue(texts.any { it == "Figure 2: Quarterly Revenue Growth" }, "Chart title should be preserved, got: $texts")
+        assertTrue(texts.any { it.contains("[Chart / Figure") }, "Axis ticks should become clean chart placeholder, got: $texts")
+        assertTrue(texts.none { it.contains("100%") && it.contains("Q1") }, "Axis ticks should not be dumped inline, got: $texts")
+    }
+
+    @Test
+    fun flagsImageQuotePagesWithPreferImageViewEvenWithPageNumber() {
+        val textPageStream = "BT /F1 12 Tf 72 720 Td (This is a normal chapter page with plenty of readable book text.) Tj ET"
+        val quoteImageOnlyStream = "q 612 0 0 792 0 0 cm /Im1 Do Q"
+        val quoteImageWithPageNumStream = """
+            q 500 0 0 650 56 80 cm /Im1 Do Q
+            BT /F1 10 Tf 300 40 Td (42) Tj ET
+        """.trimIndent()
+
+        val fakeImageObj = buildByteStreamObject(
+            extraDictEntries = "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            rawBytes = ByteArray(10),
+        )
+
+        val pdf = buildSimplePdf(
+            objects = listOf(
+                1 to "<< /Type /Catalog /Pages 2 0 R >>",
+                2 to "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << /Font << /F1 6 0 R >> /XObject << /Im1 7 0 R >> >> >>",
+                3 to "<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>",
+                4 to "<< /Type /Page /Parent 2 0 R /Contents 9 0 R >>",
+                5 to "<< /Type /Page /Parent 2 0 R /Contents 10 0 R >>",
+                6 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+                7 to fakeImageObj,
+                8 to streamObject(textPageStream.toByteArray(Charsets.ISO_8859_1), compress = false),
+                9 to streamObject(quoteImageOnlyStream.toByteArray(Charsets.ISO_8859_1), compress = false),
+                10 to streamObject(quoteImageWithPageNumStream.toByteArray(Charsets.ISO_8859_1), compress = false),
+            ),
+            rootObj = 1,
+        )
+
+        val result = assertIs<PdfTextExtractionResult.Success>(PdfTextExtractor.extractBytes(pdf))
+        assertEquals(3, result.book.pageCount)
+        assertTrue(!result.book.pages[0].preferImageView, "Normal text page should stay in text view")
+        assertTrue(result.book.pages[1].hasImage && result.book.pages[1].preferImageView, "Image-only quote page should prefer inline image view")
+        assertTrue(result.book.pages[2].hasImage && result.book.pages[2].preferImageView, "Image quote page with only page number should prefer inline image view")
+    }
+
     // -------------------------------------------------------------------------
     // Minimal synthetic PDF builder helpers for unit tests
     // -------------------------------------------------------------------------

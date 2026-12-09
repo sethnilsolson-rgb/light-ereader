@@ -157,7 +157,7 @@ object TextBookParser {
                     TextBlock("• Swipe right to move to the previous chapter or PDF page (swipe from the left edge to return to your Library)."),
                     TextBlock("• Tap Aa in the top sub-header to cycle Small, Normal, and Large reading text sizes."),
                     TextBlock("• Tap Contents to jump to any chapter in your book's Table of Contents."),
-                    TextBlock("• Tap the Bookmark icon in the top-right corner to save any chapter or PDF page to Bookmarks."),
+                    TextBlock("• Tap the Bookmark icon in the top-left corner to save any chapter or PDF page to Bookmarks."),
                     TextBlock("PDF Viewing Features", isHeading = true),
                     TextBlock("• Tap Zoom (1x / 1.5x / 2x / 2.5x) to zoom into small PDF text and drag to pan around the page."),
                     TextBlock("• Tap Invert to switch a white-background PDF to true OLED Dark Mode."),

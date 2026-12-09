@@ -1,8 +1,8 @@
 [tool]
 id = "com.setholson.ereader"
 label = "E-Reader"
-versionCode = 32
-versionName = "1.9.7"
+versionCode = 33
+versionName = "1.9.8"
 permissions = ["android.permission.INTERNET"]
 capabilities = ["tool-manager-provider"]
 # for the LightOS emulator, use the line below and build with -DlightSdk.allowAltServerPackage=true

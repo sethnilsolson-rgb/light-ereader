@@ -1421,25 +1421,18 @@ class TextReaderScreen(
                             thickness = 1.dp,
                         )
                     } else if (!isFullScreen) {
-                        BatteryTopBar(
-                            leftButton = LightBarButton.LightIcon(
-                                icon = LightIcons.BACK,
-                                onClick = { goBack() },
-                            ),
-                            center = LightTopBarCenter.Text(
-                                text = currentChapter?.title ?: book?.title ?: "Reader",
-                            ),
-                            rightButton = LightBarButton.Icon(
-                                painter = bookmarkPainter,
-                                contentDescription = if (isNearSavedBookmark) "Bookmarked here" else "Bookmark this spot",
-                                onClick = {
-                                    viewModel.toggleBookmarkAt(
-                                        scrollPermille = readActiveScrollPermille(),
-                                        visibleSnippet = findVisibleSnippet(),
-                                        existingMatch = matchedBookmark,
-                                    )
-                                },
-                            ),
+                        ReaderTopBar(
+                            title = currentChapter?.title ?: book?.title ?: "Reader",
+                            bookmarkPainter = bookmarkPainter,
+                            isBookmarked = isNearSavedBookmark,
+                            onToggleBookmark = {
+                                viewModel.toggleBookmarkAt(
+                                    scrollPermille = readActiveScrollPermille(),
+                                    visibleSnippet = findVisibleSnippet(),
+                                    existingMatch = matchedBookmark,
+                                )
+                            },
+                            onLeftAction = { goBack() },
                             isForeground = isForeground,
                             modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
                         )
