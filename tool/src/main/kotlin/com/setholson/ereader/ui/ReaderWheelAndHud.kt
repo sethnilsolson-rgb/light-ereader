@@ -382,6 +382,7 @@ internal fun ReaderTopBar(
     leftActionText: String? = null,
     subtitle: String? = null,
     isForeground: Boolean = true,
+    bookmarkOnLeft: Boolean = true,
 ) {
     val barHeight = 3f.gridUnitsAsDp()
     val horizontalPadding = 1f.gridUnitsAsDp()
@@ -401,7 +402,7 @@ internal fun ReaderTopBar(
             .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Left cluster: Back / Exit + Bookmark icon (both comfortably on the left side)
+        // Left cluster: Back / Exit (+ optional Bookmark icon when bookmarkOnLeft = true)
         if (leftActionText != null) {
             Box(
                 modifier = Modifier
@@ -432,19 +433,21 @@ internal fun ReaderTopBar(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .height(barHeight)
-                .lightClickable(onClick = onToggleBookmark)
-                .padding(horizontal = 4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                painter = bookmarkPainter,
-                contentDescription = if (isBookmarked) "Bookmarked here" else "Bookmark this spot",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(2f.gridUnitsAsDp()),
-            )
+        if (bookmarkOnLeft) {
+            Box(
+                modifier = Modifier
+                    .height(barHeight)
+                    .lightClickable(onClick = onToggleBookmark)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = bookmarkPainter,
+                    contentDescription = if (isBookmarked) "Bookmarked here" else "Bookmark this spot",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(2f.gridUnitsAsDp()),
+                )
+            }
         }
 
         // Center: Strictly bounded by weight(1f) so long titles ellipsize cleanly without overlap
@@ -488,13 +491,13 @@ internal fun ReaderTopBar(
             }
         }
 
-        // Right: Clean battery percentage badge (or compact spacer when unavailable)
+        // Right cluster: Battery badge + optional Bookmark icon when bookmarkOnLeft = false
         if (battery != null) {
             val badgeText = if (battery.isCharging) "${battery.percent}%+" else "${battery.percent}%"
             Box(
                 modifier = Modifier
                     .height(barHeight)
-                    .padding(start = 2.dp),
+                    .padding(start = 2.dp, end = if (!bookmarkOnLeft) 4.dp else 0.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Text(
@@ -504,16 +507,33 @@ internal fun ReaderTopBar(
                     softWrap = false,
                 )
             }
-        } else {
+        } else if (bookmarkOnLeft) {
             Spacer(modifier = Modifier.width(6.dp))
+        }
+
+        if (!bookmarkOnLeft) {
+            Box(
+                modifier = Modifier
+                    .height(barHeight)
+                    .lightClickable(onClick = onToggleBookmark)
+                    .padding(start = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = bookmarkPainter,
+                    contentDescription = if (isBookmarked) "Bookmarked here" else "Bookmark this spot",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(2f.gridUnitsAsDp()),
+                )
+            }
         }
     }
 }
 
 /**
  * Floating 1-tap Full-Screen Quick HUD that overlays the non-overlapping top bar
- * (Exit + Bookmark on the left, bounded Title + Progress in center, Battery on right)
- * and quick controls on bottom without reflowing text.
+ * (Exit + Bookmark on left or right per user preference, bounded Title + Progress in center,
+ * Battery on right) and quick controls on bottom without reflowing text.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -527,10 +547,11 @@ internal fun BoxScope.FullScreenQuickHud(
     actions: List<FullScreenHudChipAction>,
     onExitFullScreen: () -> Unit,
     onDismiss: () -> Unit,
+    bookmarkOnLeft: Boolean = true,
 ) {
     val colors = LightThemeTokens.colors
 
-    // Top floating bar — Exit + Bookmark on left, bounded title/progress in center, battery on right
+    // Top floating bar — Exit + Bookmark (left or right), bounded title/progress in center, battery on right
     Column(
         modifier = Modifier
             .align(Alignment.TopCenter)
@@ -547,6 +568,7 @@ internal fun BoxScope.FullScreenQuickHud(
             isBookmarked = isBookmarked,
             onToggleBookmark = onToggleBookmark,
             isForeground = isForeground,
+            bookmarkOnLeft = bookmarkOnLeft,
         )
         HorizontalDivider(
             color = colors.content.copy(alpha = 0.28f),

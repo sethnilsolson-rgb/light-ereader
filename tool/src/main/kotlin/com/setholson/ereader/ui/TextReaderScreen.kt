@@ -169,6 +169,9 @@ class TextReaderViewModel(
     private val _wheelSpinAcceleration = MutableStateFlow(true)
     val wheelSpinAcceleration: StateFlow<Boolean> = _wheelSpinAcceleration.asStateFlow()
 
+    private val _bookmarkOnLeft = MutableStateFlow(true)
+    val bookmarkOnLeft: StateFlow<Boolean> = _bookmarkOnLeft.asStateFlow()
+
     private val _progressMode = MutableStateFlow(ReaderProgressMode.BOOK)
     val progressMode: StateFlow<ReaderProgressMode> = _progressMode.asStateFlow()
 
@@ -227,6 +230,7 @@ class TextReaderViewModel(
             _wheelControlsEnabled.value = repository.getWheelControlsEnabledSync()
             _wheelSensitivity.value = repository.getWheelSensitivitySync()
             _wheelSpinAcceleration.value = repository.getWheelSpinAccelerationSync()
+            _bookmarkOnLeft.value = repository.getBookmarkOnLeftSync()
         }
 
         if (!hasInitialized) {
@@ -781,6 +785,7 @@ class TextReaderScreen(
         val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
+        val bookmarkOnLeft by viewModel.bookmarkOnLeft.collectAsState()
         val progressMode by viewModel.progressMode.collectAsState()
         val lookupEnabled by viewModel.lookupEnabled.collectAsState()
         val isLookingUp by viewModel.isLookingUp.collectAsState()
@@ -1434,6 +1439,7 @@ class TextReaderScreen(
                             },
                             onLeftAction = { goBack() },
                             isForeground = isForeground,
+                            bookmarkOnLeft = bookmarkOnLeft,
                             modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
                         )
 
@@ -1998,6 +2004,7 @@ class TextReaderScreen(
                             viewModel.toggleFullScreen()
                         },
                         onDismiss = { showFullScreenHud = false },
+                        bookmarkOnLeft = bookmarkOnLeft,
                     )
                 }
 

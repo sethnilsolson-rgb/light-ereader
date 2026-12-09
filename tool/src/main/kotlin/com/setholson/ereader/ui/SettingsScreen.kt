@@ -76,6 +76,9 @@ class SettingsViewModel(
     private val _wheelSpinAcceleration = MutableStateFlow(true)
     val wheelSpinAcceleration: StateFlow<Boolean> = _wheelSpinAcceleration.asStateFlow()
 
+    private val _bookmarkOnLeft = MutableStateFlow(true)
+    val bookmarkOnLeft: StateFlow<Boolean> = _bookmarkOnLeft.asStateFlow()
+
     private val _dictCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val dictCounts: StateFlow<Map<String, Int>> = _dictCounts.asStateFlow()
 
@@ -129,9 +132,11 @@ class SettingsViewModel(
             combine(
                 repository.wheelSensitivityFlow,
                 repository.wheelSpinAccelerationFlow,
-            ) { sens, accel -> sens to accel }.collect { (sens, accel) ->
+                repository.bookmarkOnLeftFlow,
+            ) { sens, accel, bookmarkLeft -> Triple(sens, accel, bookmarkLeft) }.collect { (sens, accel, bookmarkLeft) ->
                 _wheelSensitivity.value = sens
                 _wheelSpinAcceleration.value = accel
+                _bookmarkOnLeft.value = bookmarkLeft
             }
         }
 
@@ -188,6 +193,14 @@ class SettingsViewModel(
         _wheelSpinAcceleration.value = next
         viewModelScope.launch {
             repository.setWheelSpinAcceleration(next)
+        }
+    }
+
+    fun toggleBookmarkSide() {
+        val next = !_bookmarkOnLeft.value
+        _bookmarkOnLeft.value = next
+        viewModelScope.launch {
+            repository.setBookmarkOnLeft(next)
         }
     }
 
@@ -290,6 +303,7 @@ class SettingsScreen(
         val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
+        val bookmarkOnLeft by viewModel.bookmarkOnLeft.collectAsState()
         val dictCounts by viewModel.dictCounts.collectAsState()
         val primaryDictId by viewModel.primaryDictId.collectAsState()
         val onlineDictEnabled by viewModel.onlineDictEnabled.collectAsState()
@@ -417,6 +431,43 @@ class SettingsScreen(
                                 label = pageMode.chipLabel,
                                 highlighted = pageMode == ReaderPageMode.PAGED,
                                 onClick = { viewModel.togglePageMode() },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 10.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { viewModel.toggleBookmarkSide() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                LightText(
+                                    text = if (bookmarkOnLeft) "Bookmark Button: Left" else "Bookmark Button: Right",
+                                    variant = LightTextVariant.Subheading,
+                                )
+                                LightText(
+                                    text = if (bookmarkOnLeft) {
+                                        "Bookmark sits next to Back / Exit on the left. Tap to move to the right."
+                                    } else {
+                                        "Bookmark sits on the top-right corner. Tap to move to the left."
+                                    },
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SettingsPill(
+                                label = if (bookmarkOnLeft) "Left" else "Right",
+                                highlighted = false,
+                                onClick = { viewModel.toggleBookmarkSide() },
                             )
                         }
 

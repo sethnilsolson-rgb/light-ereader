@@ -101,6 +101,10 @@ class ReaderRepository(
         map[KEY_WHEEL_SPIN_ACCELERATION]?.toBooleanStrictOrNull() ?: true
     }
 
+    val bookmarkOnLeftFlow: Flow<Boolean> = settingsMap.map { map ->
+        map[KEY_BOOKMARK_ON_LEFT]?.toBooleanStrictOrNull() ?: true
+    }
+
     val dictCountsFlow: Flow<Map<String, Int>> = database.dictDao().getCountsByDict().map { rows ->
         rows.associate { it.dictId to it.entryCount }
     }
@@ -180,6 +184,14 @@ class ReaderRepository(
         val next = !getWheelSpinAccelerationSync()
         database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_SPIN_ACCELERATION, next.toString()))
         next
+    }
+
+    suspend fun getBookmarkOnLeftSync(): Boolean = withContext(Dispatchers.IO) {
+        database.settingDao().getSettingSync(KEY_BOOKMARK_ON_LEFT)?.toBooleanStrictOrNull() ?: true
+    }
+
+    suspend fun setBookmarkOnLeft(onLeft: Boolean) = withContext(Dispatchers.IO) {
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_BOOKMARK_ON_LEFT, onLeft.toString()))
     }
 
     suspend fun getPdfRotationSync(bookId: String): Int = withContext(Dispatchers.IO) {
@@ -758,6 +770,7 @@ class ReaderRepository(
         private const val KEY_WHEEL_CONTROLS_ENABLED = "wheel_controls_enabled_v2"
         private const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
         private const val KEY_WHEEL_SPIN_ACCELERATION = "wheel_spin_acceleration"
+        private const val KEY_BOOKMARK_ON_LEFT = "bookmark_on_left"
         private const val KEY_PDF_ROTATION_PREFIX = "pdf_rot_"
         private const val KEY_PDF_TEXT_MODE_PREFIX = "pdf_text_mode_"
         private const val KEY_PDF_EXTRACT_MODE_PREFIX = "pdf_extract_mode_"

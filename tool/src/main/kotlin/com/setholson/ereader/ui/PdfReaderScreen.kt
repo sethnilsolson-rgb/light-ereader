@@ -237,6 +237,9 @@ class PdfReaderViewModel(
     private val _wheelSpinAcceleration = MutableStateFlow(true)
     val wheelSpinAcceleration: StateFlow<Boolean> = _wheelSpinAcceleration.asStateFlow()
 
+    private val _bookmarkOnLeft = MutableStateFlow(true)
+    val bookmarkOnLeft: StateFlow<Boolean> = _bookmarkOnLeft.asStateFlow()
+
     private val _pageNotes = MutableStateFlow<List<BookNoteEntity>>(emptyList())
     val pageNotes: StateFlow<List<BookNoteEntity>> = _pageNotes.asStateFlow()
 
@@ -299,6 +302,7 @@ class PdfReaderViewModel(
             _wheelControlsEnabled.value = repository.getWheelControlsEnabledSync()
             _wheelSensitivity.value = repository.getWheelSensitivitySync()
             _wheelSpinAcceleration.value = repository.getWheelSpinAccelerationSync()
+            _bookmarkOnLeft.value = repository.getBookmarkOnLeftSync()
         }
         if (!hasInitialized) {
             hasInitialized = true
@@ -1162,6 +1166,7 @@ class PdfReaderScreen(
         val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
+        val bookmarkOnLeft by viewModel.bookmarkOnLeft.collectAsState()
         val lookupEnabled by viewModel.lookupEnabled.collectAsState()
         val isLookingUp by viewModel.isLookingUp.collectAsState()
         val lookupResult by viewModel.lookupResult.collectAsState()
@@ -1962,6 +1967,7 @@ class PdfReaderScreen(
                             },
                             onLeftAction = { goBack() },
                             isForeground = isForeground,
+                            bookmarkOnLeft = bookmarkOnLeft,
                             modifier = Modifier.padding(bottom = 0.25f.gridUnitsAsDp()),
                         )
 
@@ -2844,6 +2850,7 @@ class PdfReaderScreen(
                             viewModel.toggleFullScreen()
                         },
                         onDismiss = { showFullScreenHud = false },
+                        bookmarkOnLeft = bookmarkOnLeft,
                     )
                 }
 
