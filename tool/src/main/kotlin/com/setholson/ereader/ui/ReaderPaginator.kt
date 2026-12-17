@@ -16,6 +16,7 @@ data class EReaderPageSlice(
     val isQuote: Boolean,
     val isContinuation: Boolean,
     val charOffsetInBlock: Int = 0,
+    val boldRanges: List<Int> = emptyList(),
 )
 
 data class EReaderTextAnchor(
@@ -62,7 +63,8 @@ object EReaderPaginator {
         val bodyTopPadPx = with(density) { 4.dp.roundToPx() }
         val bodyBottomPadPx = with(density) { 10.dp.roundToPx() }
         val contTopPadPx = with(density) { 2.dp.roundToPx() }
-        val safetyMarginPx = with(density) { 10.dp.roundToPx() }
+        // Generous bottom guard so descenders, bold glyphs, and sub-pixel rounding never clip
+        val safetyMarginPx = with(density) { 20.dp.roundToPx() }
         val orphanHeadingGuardPx = with(density) { 54.dp.roundToPx() }
 
         val usableHeightPx = (viewportHeightPx - safetyMarginPx).coerceAtLeast(80)
@@ -99,8 +101,20 @@ object EReaderPaginator {
 
             val style = if (block.isHeading) headingStyle else bodyStyle
             val textWidthPx = (viewportWidthPx - if (block.isQuote) quoteIndentPx else 0).coerceAtLeast(80)
+            val measuredText = if (block.boldRanges.size >= 2) {
+                com.setholson.ereader.model.WordNoteUtils.buildUnderlinedText(
+                    text = rawText,
+                    paragraphIndex = idx,
+                    sliceOffsetInParagraph = 0,
+                    savedAnchors = emptyList(),
+                    selectedAnchors = emptyList(),
+                    boldRanges = block.boldRanges,
+                )
+            } else {
+                AnnotatedString(rawText)
+            }
             val layout = textMeasurer.measure(
-                text = AnnotatedString(rawText),
+                text = measuredText,
                 style = style,
                 constraints = Constraints(maxWidth = textWidthPx),
             )
@@ -135,8 +149,8 @@ object EReaderPaginator {
                 val topY = layout.getLineTop(startLine)
                 for (line in startLine until lineCount) {
                     val h = ceil(layout.getLineBottom(line) - topY).toInt()
-                    val needBottom = if (line == lineCount - 1) bottomPadFull else 0
-                    if (h + needBottom <= available) {
+                    // Always reserve bottomPadFull since the renderer pads every slice at the bottom
+                    if (h + bottomPadFull <= available) {
                         endLine = line
                     } else {
                         break
@@ -167,6 +181,23 @@ object EReaderPaginator {
                 val isLastSlice = endLine == lineCount - 1
 
                 if (sliceText.isNotEmpty()) {
+                    val sliceEndInBlock = charStart + sliceText.length
+                    val sliceBold = if (block.boldRanges.size >= 2) {
+                        buildList {
+                            var bi = 0
+                            while (bi + 1 < block.boldRanges.size) {
+                                val bs = block.boldRanges[bi]
+                                val be = block.boldRanges[bi + 1]
+                                if (be > charStart && bs < sliceEndInBlock) {
+                                    add(bs.coerceAtLeast(charStart))
+                                    add(be.coerceAtMost(sliceEndInBlock))
+                                }
+                                bi += 2
+                            }
+                        }
+                    } else {
+                        emptyList()
+                    }
                     currentSlices.add(
                         EReaderPageSlice(
                             sourceIndex = idx,
@@ -175,9 +206,10 @@ object EReaderPaginator {
                             isQuote = block.isQuote,
                             isContinuation = !isFirstSlice,
                             charOffsetInBlock = charStart,
+                            boldRanges = sliceBold,
                         )
                     )
-                    currentY += topPad + sliceHeight + if (isLastSlice) bottomPadFull else 0
+                    currentY += topPad + sliceHeight + bottomPadFull
                 }
                 consumedChars += (charEnd - charStart).coerceAtLeast(0)
                 startLine = endLine + 1

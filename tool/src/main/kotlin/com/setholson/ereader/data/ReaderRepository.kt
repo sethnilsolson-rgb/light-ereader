@@ -105,6 +105,18 @@ class ReaderRepository(
         map[KEY_BOOKMARK_ON_LEFT]?.toBooleanStrictOrNull() ?: true
     }
 
+    val progressModeFlow: Flow<ReaderProgressMode> = settingsMap.map { map ->
+        ReaderProgressMode.fromName(map[KEY_PROGRESS_MODE])
+    }
+
+    val excludeBackMatterFlow: Flow<Boolean> = settingsMap.map { map ->
+        map[KEY_EXCLUDE_BACK_MATTER]?.toBooleanStrictOrNull() ?: true
+    }
+
+    fun bookPrimaryDictIdFlow(bookId: String): Flow<String?> = settingsMap.map { map ->
+        map["$KEY_BOOK_PRIMARY_DICT_PREFIX$bookId"]?.takeIf { it.isNotBlank() }
+    }
+
     val dictCountsFlow: Flow<Map<String, Int>> = database.dictDao().getCountsByDict().map { rows ->
         rows.associate { it.dictId to it.entryCount }
     }
@@ -192,6 +204,28 @@ class ReaderRepository(
 
     suspend fun setBookmarkOnLeft(onLeft: Boolean) = withContext(Dispatchers.IO) {
         database.settingDao().putSetting(ReaderSettingEntity(KEY_BOOKMARK_ON_LEFT, onLeft.toString()))
+    }
+
+    suspend fun getExcludeBackMatterSync(): Boolean = withContext(Dispatchers.IO) {
+        database.settingDao().getSettingSync(KEY_EXCLUDE_BACK_MATTER)?.toBooleanStrictOrNull() ?: true
+    }
+
+    suspend fun setExcludeBackMatter(exclude: Boolean) = withContext(Dispatchers.IO) {
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_EXCLUDE_BACK_MATTER, exclude.toString()))
+    }
+
+    suspend fun getBookPrimaryDictIdSync(bookId: String): String? = withContext(Dispatchers.IO) {
+        database.settingDao().getSettingSync("$KEY_BOOK_PRIMARY_DICT_PREFIX$bookId")?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun setBookPrimaryDictId(bookId: String, dictId: String?) = withContext(Dispatchers.IO) {
+        val key = "$KEY_BOOK_PRIMARY_DICT_PREFIX$bookId"
+        if (dictId.isNullOrBlank()) {
+            database.settingDao().deleteSetting(key)
+        } else {
+            database.settingDao().putSetting(ReaderSettingEntity(key, dictId))
+        }
+        syncNotesBackupMirrorAsync()
     }
 
     suspend fun getPdfRotationSync(bookId: String): Int = withContext(Dispatchers.IO) {
@@ -377,9 +411,14 @@ class ReaderRepository(
         database.settingDao().putSetting(ReaderSettingEntity(KEY_PRIMARY_DICT, nextId))
     }
 
-    suspend fun lookupWord(text: String, charIndex: Int): WordLookupResult? = withContext(Dispatchers.IO) {
+    suspend fun lookupWord(text: String, charIndex: Int, bookId: String? = null): WordLookupResult? = withContext(Dispatchers.IO) {
         if (!isAnyDictionaryReadySync()) return@withContext null
-        val primaryId = database.settingDao().getSettingSync(KEY_PRIMARY_DICT)
+        val bookOverrideId = if (!bookId.isNullOrBlank()) {
+            database.settingDao().getSettingSync("$KEY_BOOK_PRIMARY_DICT_PREFIX$bookId")?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val primaryId = bookOverrideId ?: database.settingDao().getSettingSync(KEY_PRIMARY_DICT)
         val onlineEnabled = database.settingDao().getSettingSync(KEY_ONLINE_DICT_ENABLED)?.toBooleanStrictOrNull() ?: false
         OfflineDictionaryService.lookupAtOffset(
             text = text,
@@ -688,6 +727,26 @@ class ReaderRepository(
         database.noteDao().getAllNotesSync()
     }
 
+    suspend fun getAllProgressSync(): List<BookProgressEntity> = withContext(Dispatchers.IO) {
+        database.progressDao().getAllProgressSync()
+    }
+
+    suspend fun getPortableSettingsSync(): Map<String, String> = withContext(Dispatchers.IO) {
+        database.settingDao().getAllSettingsSync()
+            .filter { row ->
+                row.key == KEY_FONT_SIZE ||
+                    row.key == KEY_PAGE_MODE ||
+                    row.key == KEY_PROGRESS_MODE ||
+                    row.key == KEY_EXCLUDE_BACK_MATTER ||
+                    row.key == KEY_BOOKMARK_ON_LEFT ||
+                    row.key == KEY_PRIMARY_DICT ||
+                    row.key.startsWith(KEY_BOOK_PRIMARY_DICT_PREFIX) ||
+                    row.key.startsWith(KEY_PDF_TEXT_MODE_PREFIX) ||
+                    row.key.startsWith(KEY_PDF_EXTRACT_MODE_PREFIX)
+            }
+            .associate { it.key to it.value }
+    }
+
     suspend fun importNotesBackup(dto: EReaderNotesBackupDto): EReaderBackupImportResult =
         withContext(Dispatchers.IO) {
             val existingBookmarks = database.bookmarkDao().getAllBookmarksSync()
@@ -739,9 +798,48 @@ class ReaderRepository(
                 }
             }
 
+            var progressRestored = 0
+            if (dto.progress.isNotEmpty()) {
+                val existingProgress = database.progressDao().getAllProgressSync().associateBy { it.bookId }
+                for (p in dto.progress) {
+                    val cur = existingProgress[p.bookId]
+                    if (cur == null || p.lastReadAt > cur.lastReadAt) {
+                        database.progressDao().upsertProgress(
+                            BookProgressEntity(
+                                bookId = p.bookId,
+                                title = p.title,
+                                author = p.author,
+                                format = p.format,
+                                currentPosition = p.currentPosition,
+                                totalPositions = p.totalPositions.coerceAtLeast(1),
+                                scrollIndex = p.scrollIndex.coerceIn(0, 1000),
+                                progressPercent = p.progressPercent.coerceIn(0, 100),
+                                lastReadAt = p.lastReadAt,
+                            )
+                        )
+                        progressRestored++
+                    }
+                }
+            }
+
+            if (dto.settings.isNotEmpty()) {
+                for ((k, v) in dto.settings) {
+                    if (k.startsWith(KEY_BOOK_PRIMARY_DICT_PREFIX) ||
+                        k.startsWith(KEY_PDF_TEXT_MODE_PREFIX) ||
+                        k.startsWith(KEY_PDF_EXTRACT_MODE_PREFIX) ||
+                        k == KEY_EXCLUDE_BACK_MATTER ||
+                        k == KEY_PROGRESS_MODE ||
+                        k == KEY_BOOKMARK_ON_LEFT
+                    ) {
+                        database.settingDao().putSetting(ReaderSettingEntity(k, v))
+                    }
+                }
+            }
+
             EReaderBackupImportResult(
                 bookmarksAdded = bookmarksAdded,
                 notesAdded = notesAdded,
+                progressRestored = progressRestored,
                 filesProcessed = 1,
             )
         }
@@ -766,6 +864,7 @@ class ReaderRepository(
         private const val KEY_FONT_SIZE = "font_size"
         private const val KEY_PAGE_MODE = "reader_page_mode"
         private const val KEY_PROGRESS_MODE = "progress_mode"
+        private const val KEY_EXCLUDE_BACK_MATTER = "exclude_back_matter"
         private const val KEY_PDF_DARK_INVERT = "pdf_dark_invert"
         private const val KEY_WHEEL_CONTROLS_ENABLED = "wheel_controls_enabled_v2"
         private const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
@@ -775,6 +874,7 @@ class ReaderRepository(
         private const val KEY_PDF_TEXT_MODE_PREFIX = "pdf_text_mode_"
         private const val KEY_PDF_EXTRACT_MODE_PREFIX = "pdf_extract_mode_"
         private const val KEY_PRIMARY_DICT = "primary_dict"
+        private const val KEY_BOOK_PRIMARY_DICT_PREFIX = "book_primary_dict_"
         private const val KEY_ONLINE_DICT_ENABLED = "online_dict_enabled"
 
         @Volatile

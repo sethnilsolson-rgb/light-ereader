@@ -30,6 +30,7 @@ import com.setholson.ereader.model.BookFormat
 import com.setholson.ereader.model.DictionaryPack
 import com.setholson.ereader.model.LibraryBook
 import com.setholson.ereader.model.ReaderPageMode
+import com.setholson.ereader.model.ReaderProgressMode
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
@@ -78,6 +79,12 @@ class SettingsViewModel(
 
     private val _bookmarkOnLeft = MutableStateFlow(true)
     val bookmarkOnLeft: StateFlow<Boolean> = _bookmarkOnLeft.asStateFlow()
+
+    private val _progressMode = MutableStateFlow(ReaderProgressMode.BOOK)
+    val progressMode: StateFlow<ReaderProgressMode> = _progressMode.asStateFlow()
+
+    private val _excludeBackMatter = MutableStateFlow(true)
+    val excludeBackMatter: StateFlow<Boolean> = _excludeBackMatter.asStateFlow()
 
     private val _dictCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val dictCounts: StateFlow<Map<String, Int>> = _dictCounts.asStateFlow()
@@ -133,10 +140,16 @@ class SettingsViewModel(
                 repository.wheelSensitivityFlow,
                 repository.wheelSpinAccelerationFlow,
                 repository.bookmarkOnLeftFlow,
-            ) { sens, accel, bookmarkLeft -> Triple(sens, accel, bookmarkLeft) }.collect { (sens, accel, bookmarkLeft) ->
-                _wheelSensitivity.value = sens
-                _wheelSpinAcceleration.value = accel
-                _bookmarkOnLeft.value = bookmarkLeft
+                repository.progressModeFlow,
+                repository.excludeBackMatterFlow,
+            ) { sens, accel, bookmarkLeft, progMode, excludeBm ->
+                listOf(sens, accel, bookmarkLeft, progMode, excludeBm)
+            }.collect { vals ->
+                _wheelSensitivity.value = vals[0] as WheelSensitivity
+                _wheelSpinAcceleration.value = vals[1] as Boolean
+                _bookmarkOnLeft.value = vals[2] as Boolean
+                _progressMode.value = vals[3] as ReaderProgressMode
+                _excludeBackMatter.value = vals[4] as Boolean
             }
         }
 
@@ -201,6 +214,22 @@ class SettingsViewModel(
         _bookmarkOnLeft.value = next
         viewModelScope.launch {
             repository.setBookmarkOnLeft(next)
+        }
+    }
+
+    fun cycleProgressMode() {
+        val next = _progressMode.value.next()
+        _progressMode.value = next
+        viewModelScope.launch {
+            repository.setProgressMode(next)
+        }
+    }
+
+    fun toggleExcludeBackMatter() {
+        val next = !_excludeBackMatter.value
+        _excludeBackMatter.value = next
+        viewModelScope.launch {
+            repository.setExcludeBackMatter(next)
         }
     }
 
@@ -304,6 +333,8 @@ class SettingsScreen(
         val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
         val bookmarkOnLeft by viewModel.bookmarkOnLeft.collectAsState()
+        val progressMode by viewModel.progressMode.collectAsState()
+        val excludeBackMatter by viewModel.excludeBackMatter.collectAsState()
         val dictCounts by viewModel.dictCounts.collectAsState()
         val primaryDictId by viewModel.primaryDictId.collectAsState()
         val onlineDictEnabled by viewModel.onlineDictEnabled.collectAsState()
@@ -468,6 +499,76 @@ class SettingsScreen(
                                 label = if (bookmarkOnLeft) "Left" else "Right",
                                 highlighted = false,
                                 onClick = { viewModel.toggleBookmarkSide() },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 10.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { viewModel.cycleProgressMode() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                LightText(
+                                    text = "Reading Progress: ${progressMode.label}",
+                                    variant = LightTextVariant.Subheading,
+                                )
+                                LightText(
+                                    text = "Choose % read, Time Left, Pages Left, Chapter %, or Off. Tap the progress bar while reading to cycle.",
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SettingsPill(
+                                label = progressMode.label,
+                                highlighted = progressMode != ReaderProgressMode.HIDDEN,
+                                onClick = { viewModel.cycleProgressMode() },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 10.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { viewModel.toggleExcludeBackMatter() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                LightText(
+                                    text = "True Narrative Progress",
+                                    variant = LightTextVariant.Subheading,
+                                )
+                                LightText(
+                                    text = if (excludeBackMatter) {
+                                        "On — excludes Index, Endnotes, Bibliography, Glossary & Appendices from % / time / pages left."
+                                    } else {
+                                        "Off — includes back-matter notes, indexes, and appendices in progress."
+                                    },
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SettingsPill(
+                                label = if (excludeBackMatter) "On" else "Off",
+                                highlighted = excludeBackMatter,
+                                onClick = { viewModel.toggleExcludeBackMatter() },
                             )
                         }
 

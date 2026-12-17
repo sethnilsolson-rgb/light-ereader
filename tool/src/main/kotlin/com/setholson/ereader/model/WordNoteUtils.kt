@@ -204,6 +204,7 @@ object WordNoteUtils {
         sliceOffsetInParagraph: Int,
         savedAnchors: List<WordAnchor>,
         selectedAnchors: List<WordAnchor>,
+        boldRanges: List<Int> = emptyList(),
     ): AnnotatedString {
         val sliceStart = sliceOffsetInParagraph
         val sliceEnd = sliceOffsetInParagraph + text.length
@@ -213,12 +214,30 @@ object WordNoteUtils {
         val hasSelected = selectedAnchors.any {
             it.paragraphIndex == paragraphIndex && it.endChar > sliceStart && it.startChar < sliceEnd
         }
-        if (!hasSaved && !hasSelected) {
+        val hasBold = boldRanges.size >= 2
+        if (!hasSaved && !hasSelected && !hasBold) {
             return AnnotatedString(text)
         }
 
         return buildAnnotatedString {
             append(text)
+            if (hasBold) {
+                var i = 0
+                while (i + 1 < boldRanges.size) {
+                    val bStart = boldRanges[i]
+                    val bEnd = boldRanges[i + 1]
+                    val localStart = (bStart - sliceStart).coerceIn(0, text.length)
+                    val localEnd = (bEnd - sliceStart).coerceIn(localStart, text.length)
+                    if (localEnd > localStart) {
+                        addStyle(
+                            style = SpanStyle(fontWeight = FontWeight.Bold),
+                            start = localStart,
+                            end = localEnd,
+                        )
+                    }
+                    i += 2
+                }
+            }
             for (anchor in savedAnchors) {
                 if (anchor.paragraphIndex != paragraphIndex) continue
                 val localStart = (anchor.startChar - sliceStart).coerceIn(0, text.length)

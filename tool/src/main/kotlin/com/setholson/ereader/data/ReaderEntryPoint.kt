@@ -14,11 +14,14 @@ import com.thelightphone.toolmanager.JobSpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 const val EREADER_EXPORT_NOTES_JOB_KEY = "export-notes"
+const val EREADER_EXPORT_FULL_JOB_KEY = "export-full"
 
 @LightJob(EREADER_EXPORT_NOTES_JOB_KEY)
 val ereaderExportNotesJob: LightJobHandler = { ctx, _ ->
@@ -39,20 +42,72 @@ val ereaderExportNotesJob: LightJobHandler = { ctx, _ ->
     )
     val bookmarks = repo.getAllBookmarksSync()
     val notes = repo.getAllNotesSync()
-    val zipBytes = EReaderNotesBackup.exportNotesZipBytes(bookmarks, notes)
+    val progress = repo.getAllProgressSync()
+    val settings = repo.getPortableSettingsSync()
+    val zipBytes = EReaderNotesBackup.exportNotesZipBytes(
+        bookmarks = bookmarks,
+        notes = notes,
+        progress = progress,
+        settings = settings,
+    )
     val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     val fileName = "EReader-NotesBackup-$dateStamp.zip"
     ctx.fileShare.writeBytes("$EREADER_EXPORT_NOTES_JOB_KEY/$fileName", zipBytes)
     LightJobResult.Success(
         outputFilePath = fileName,
-        message = "Exported ${notes.size} notes and ${bookmarks.size} bookmarks.",
+        message = "Exported ${notes.size} notes, ${bookmarks.size} bookmarks & reading progress.",
+    )
+}
+
+@LightJob(EREADER_EXPORT_FULL_JOB_KEY)
+val ereaderExportFullJob: LightJobHandler = { ctx, _ ->
+    val repo = ReaderRepository.getInstance(
+        dbProvider = {
+            ctx.buildDatabase(
+                ReaderDatabase::class.java,
+                ReaderRepository.DATABASE_NAME,
+            ) {
+                addMigrations(
+                    ReaderDatabase.MIGRATION_2_3,
+                    ReaderDatabase.MIGRATION_3_4,
+                )
+                fallbackToDestructiveMigration(true)
+            }
+        },
+        filesDir = ctx.filesDir,
+    )
+    val bookmarks = repo.getAllBookmarksSync()
+    val notes = repo.getAllNotesSync()
+    val progress = repo.getAllProgressSync()
+    val settings = repo.getPortableSettingsSync()
+    val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    val fileName = "EReader-FullBackup-$dateStamp.zip"
+    val tempFile = File(ctx.filesDir, ".tmp_$fileName")
+    val bookCount = FileOutputStream(tempFile).use { fos ->
+        EReaderNotesBackup.writeFullBackupZip(
+            output = fos,
+            booksDir = repo.booksRootDir,
+            bookmarks = bookmarks,
+            notes = notes,
+            progress = progress,
+            settings = settings,
+        )
+    }
+    try {
+        ctx.fileShare.writeBytes("$EREADER_EXPORT_FULL_JOB_KEY/$fileName", tempFile.readBytes())
+    } finally {
+        tempFile.delete()
+    }
+    LightJobResult.Success(
+        outputFilePath = fileName,
+        message = "Exported $bookCount books, ${notes.size} notes, and ${bookmarks.size} bookmarks.",
     )
 }
 
 /**
  * Registers E-Reader with Light's USB/browser Dashboard Tool Manager so users can drag and drop
- * DRM-free .epub, .pdf, .txt, and .md books, back up and restore reading notes/bookmarks,
- * and include both books and notes in LightOS Cloud Backups.
+ * DRM-free .epub, .pdf, .txt, and .md books, export/restore complete library + notes bundles
+ * across E-Reader builds, and include both books and notes in LightOS Cloud Backups.
  */
 @EntryPoint
 object ReaderEntryPoint : LightEntryPoint {
@@ -70,19 +125,26 @@ object ReaderEntryPoint : LightEntryPoint {
     private val notesBackupSpec = FileBrowserSpec(
         label = "Notes & Bookmarks Backup",
         path = NOTES_BACKUP_RELATIVE_DIR,
-        headerText = "Automatically updated JSON & Markdown backups of your reading notes, underlines, and bookmarks (also included in LightOS Cloud Backups).",
+        headerText = "Automatically updated JSON & Markdown backups of your reading notes, underlines, bookmarks, progress, and per-book dictionaries.",
     )
 
     private val importSpec = FileBrowserSpec(
-        label = "Import Notes Backup (.json / .zip)",
+        label = "Import Books & Notes Backup (.zip / .json)",
         path = IMPORT_RELATIVE_DIR,
-        headerText = "Drop an E-Reader backup .json or .zip file here to merge notes and bookmarks back into your library.",
+        headerText = "Drop an E-Reader Full Backup (.zip) or Notes Backup (.json/.zip) here to carry over your books, notes, bookmarks, and reading progress.",
+    )
+
+    private val exportFullJobSpec = JobSpec(
+        label = "Export Full Backup (Books + Notes .zip)",
+        path = EREADER_EXPORT_FULL_JOB_KEY,
+        headerText = "Packages ALL your books, reading notes, underlines, bookmarks, progress, and per-book dictionaries into one portable .zip for moving to another E-Reader build.",
+        buttonText = "Export Full Backup ZIP",
     )
 
     private val exportJobSpec = JobSpec(
         label = "Export Notes & Bookmarks (.zip)",
         path = EREADER_EXPORT_NOTES_JOB_KEY,
-        headerText = "Packages all reading notes, underlines, and bookmarks (JSON + Markdown) into a single .zip file ready to download over USB.",
+        headerText = "Packages all reading notes, underlines, bookmarks, and progress (JSON + Markdown) into a lightweight .zip.",
         buttonText = "Export Notes ZIP",
     )
 
@@ -96,6 +158,7 @@ object ReaderEntryPoint : LightEntryPoint {
                 ClientLeafNode(booksSpec, canBeBackedUp = true),
                 ClientLeafNode(notesBackupSpec, canBeBackedUp = true),
                 ClientLeafNode(importSpec, canBeBackedUp = false),
+                ClientLeafNode(exportFullJobSpec),
                 ClientLeafNode(exportJobSpec),
             ),
         )

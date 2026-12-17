@@ -48,11 +48,15 @@ enum class ReaderPageMode(val label: String, val chipLabel: String) {
 
 enum class ReaderProgressMode(val label: String) {
     BOOK("Book %"),
+    TIME_LEFT("Time Left"),
+    PAGES_LEFT("Pages Left"),
     CHAPTER("Chapter %"),
     HIDDEN("Off");
 
     fun next(): ReaderProgressMode = when (this) {
-        BOOK -> CHAPTER
+        BOOK -> TIME_LEFT
+        TIME_LEFT -> PAGES_LEFT
+        PAGES_LEFT -> CHAPTER
         CHAPTER -> HIDDEN
         HIDDEN -> BOOK
     }
@@ -161,6 +165,7 @@ data class TextBlock(
     val text: String,
     val isHeading: Boolean = false,
     val isQuote: Boolean = false,
+    val boldRanges: List<Int> = emptyList(),
 )
 
 data class BookChapter(

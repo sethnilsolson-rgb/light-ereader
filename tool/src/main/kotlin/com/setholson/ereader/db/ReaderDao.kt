@@ -12,6 +12,9 @@ interface BookProgressDao {
     @Query("SELECT * FROM book_progress ORDER BY lastReadAt DESC")
     fun getAllProgress(): Flow<List<BookProgressEntity>>
 
+    @Query("SELECT * FROM book_progress ORDER BY lastReadAt DESC")
+    suspend fun getAllProgressSync(): List<BookProgressEntity>
+
     @Query("SELECT * FROM book_progress ORDER BY lastReadAt DESC LIMIT 1")
     fun getMostRecentProgress(): Flow<BookProgressEntity?>
 
@@ -93,11 +96,17 @@ interface ReaderSettingDao {
     @Query("SELECT * FROM reader_settings")
     fun getAllSettings(): Flow<List<ReaderSettingEntity>>
 
+    @Query("SELECT * FROM reader_settings")
+    suspend fun getAllSettingsSync(): List<ReaderSettingEntity>
+
     @Query("SELECT value FROM reader_settings WHERE `key` = :key LIMIT 1")
     suspend fun getSettingSync(key: String): String?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putSetting(setting: ReaderSettingEntity)
+
+    @Query("DELETE FROM reader_settings WHERE `key` = :key")
+    suspend fun deleteSetting(key: String)
 }
 
 @Dao

@@ -177,6 +177,7 @@ class AddBooksViewModel(
                     _wifiEvents.value = (listOf(msg) + _wifiEvents.value).take(8)
                     refreshDownloadedCatalog()
                 },
+                repository = repository,
             )
             val result = server.start()
             result.onSuccess { url ->

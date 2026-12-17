@@ -65,6 +65,8 @@ import com.setholson.ereader.model.BookFormat
 import com.setholson.ereader.model.ParsedBook
 import com.setholson.ereader.model.ReaderFontSize
 import com.setholson.ereader.model.ReaderPageMode
+import com.setholson.ereader.model.NarrativeBounds
+import com.setholson.ereader.model.NarrativeProgressAnalyzer
 import com.setholson.ereader.model.ReaderProgressMode
 import com.setholson.ereader.model.WordAnchor
 import com.setholson.ereader.model.WordLookupResult
@@ -175,6 +177,12 @@ class TextReaderViewModel(
     private val _progressMode = MutableStateFlow(ReaderProgressMode.BOOK)
     val progressMode: StateFlow<ReaderProgressMode> = _progressMode.asStateFlow()
 
+    private val _excludeBackMatter = MutableStateFlow(true)
+    val excludeBackMatter: StateFlow<Boolean> = _excludeBackMatter.asStateFlow()
+
+    private val _bookPrimaryDictId = MutableStateFlow<String?>(null)
+    val bookPrimaryDictId: StateFlow<String?> = _bookPrimaryDictId.asStateFlow()
+
     private val _chapterNotes = MutableStateFlow<List<BookNoteEntity>>(emptyList())
     val chapterNotes: StateFlow<List<BookNoteEntity>> = _chapterNotes.asStateFlow()
 
@@ -226,6 +234,8 @@ class TextReaderViewModel(
             _fontSize.value = repository.getFontSizeSync()
             _pageMode.value = repository.getPageModeSync()
             _progressMode.value = repository.getProgressModeSync()
+            _excludeBackMatter.value = repository.getExcludeBackMatterSync()
+            _bookPrimaryDictId.value = repository.getBookPrimaryDictIdSync(bookId)
             _lookupEnabled.value = repository.isAnyDictionaryReadySync()
             _wheelControlsEnabled.value = repository.getWheelControlsEnabledSync()
             _wheelSensitivity.value = repository.getWheelSensitivitySync()
@@ -458,6 +468,13 @@ class TextReaderViewModel(
         }
     }
 
+    fun setBookPrimaryDictionary(dictId: String?) {
+        _bookPrimaryDictId.value = dictId
+        viewModelScope.launch {
+            repository.setBookPrimaryDictId(bookId, dictId)
+        }
+    }
+
     fun onWordLongPressed(
         paragraphIndex: Int,
         fullParagraphText: String,
@@ -482,7 +499,7 @@ class TextReaderViewModel(
             lookupJob = viewModelScope.launch {
                 _isLookingUp.value = true
                 _lookupResult.value = null
-                val res = repository.lookupWord(fullParagraphText, charIndexInParagraph)
+                val res = repository.lookupWord(fullParagraphText, charIndexInParagraph, bookId = bookId)
                 _isLookingUp.value = false
                 _lookupResult.value = res
             }
@@ -787,6 +804,9 @@ class TextReaderScreen(
         val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
         val bookmarkOnLeft by viewModel.bookmarkOnLeft.collectAsState()
         val progressMode by viewModel.progressMode.collectAsState()
+        val excludeBackMatter by viewModel.excludeBackMatter.collectAsState()
+        val bookPrimaryDictId by viewModel.bookPrimaryDictId.collectAsState()
+        val narrativeBounds = remember(book) { book?.let { NarrativeProgressAnalyzer.analyzeTextBook(it) } }
         val lookupEnabled by viewModel.lookupEnabled.collectAsState()
         val isLookingUp by viewModel.isLookingUp.collectAsState()
         val lookupResult by viewModel.lookupResult.collectAsState()
@@ -1458,6 +1478,8 @@ class TextReaderScreen(
                                 totalChapters = totalChapters,
                                 chapterIndex = chapterIndex,
                                 progressMode = progressMode,
+                                excludeBackMatter = excludeBackMatter,
+                                narrativeBounds = narrativeBounds,
                                 fallbackTitle = book?.title.orEmpty(),
                                 readPermille = { readActiveScrollPermille() },
                                 onCycleProgressMode = { viewModel.cycleProgressMode() },
@@ -1615,6 +1637,7 @@ class TextReaderScreen(
                                                         text = slice.text,
                                                         paragraphIndex = slice.sourceIndex,
                                                         sliceOffsetInParagraph = slice.charOffsetInBlock,
+                                                        boldRanges = slice.boldRanges,
                                                         savedAnchors = savedNoteAnchors,
                                                         selectedAnchors = selectedWordAnchors,
                                                         isSelectingWords = isSelectingNoteWords,
@@ -1656,6 +1679,7 @@ class TextReaderScreen(
                                                     text = slice.text,
                                                     paragraphIndex = slice.sourceIndex,
                                                     sliceOffsetInParagraph = slice.charOffsetInBlock,
+                                                    boldRanges = slice.boldRanges,
                                                     savedAnchors = savedNoteAnchors,
                                                     selectedAnchors = selectedWordAnchors,
                                                     isSelectingWords = isSelectingNoteWords,
@@ -1744,6 +1768,7 @@ class TextReaderScreen(
                                                         text = block.text,
                                                         paragraphIndex = idx,
                                                         sliceOffsetInParagraph = 0,
+                                                        boldRanges = block.boldRanges,
                                                         savedAnchors = savedNoteAnchors,
                                                         selectedAnchors = selectedWordAnchors,
                                                         isSelectingWords = isSelectingNoteWords,
@@ -1785,6 +1810,7 @@ class TextReaderScreen(
                                                     text = block.text,
                                                     paragraphIndex = idx,
                                                     sliceOffsetInParagraph = 0,
+                                                    boldRanges = block.boldRanges,
                                                     savedAnchors = savedNoteAnchors,
                                                     selectedAnchors = selectedWordAnchors,
                                                     isSelectingWords = isSelectingNoteWords,
@@ -1912,23 +1938,53 @@ class TextReaderScreen(
                 // Floating 1-Tap Full-Screen Quick HUD (zero text reflow)
                 if (isFullScreen && showFullScreenHud && !isOverlayOpen && !isSelectingNoteWords) {
                     val activePermille = readActiveScrollPermille()
-                    val bookPct = if (totalChapters > 0) {
-                        (((chapterIndex.toFloat() + (activePermille / 1000f)) / totalChapters.toFloat()) * 100f)
-                            .roundToInt().coerceIn(0, 100)
+                    val navStats = narrativeBounds?.let {
+                        NarrativeProgressAnalyzer.computeProgress(
+                            bounds = it,
+                            currentUnitIndex = chapterIndex,
+                            unitScrollPermille = activePermille,
+                            excludeBackMatter = excludeBackMatter,
+                        )
+                    }
+                    val activeChTotal = if (excludeBackMatter && narrativeBounds != null && narrativeBounds.narrativeCount > 0) {
+                        narrativeBounds.narrativeCount
                     } else {
-                        0
+                        totalChapters
+                    }
+                    val statSuffix = if (navStats != null) {
+                        if (navStats.inBackMatter) {
+                            "Back matter"
+                        } else {
+                            val modeForHud = if (progressMode == ReaderProgressMode.HIDDEN) ReaderProgressMode.BOOK else progressMode
+                            val compact = NarrativeProgressAnalyzer.formatCompactLabel(
+                                mode = modeForHud,
+                                stats = navStats,
+                                chapterPercent = (activePermille / 10).coerceIn(0, 100),
+                            ) ?: "${navStats.percent}%"
+                            if (modeForHud == ReaderProgressMode.BOOK && navStats.minutesLeft > 0) {
+                                "$compact • ${NarrativeProgressAnalyzer.formatMinutesLeft(navStats.minutesLeft)}"
+                            } else {
+                                compact
+                            }
+                        }
+                    } else {
+                        val bookPct = if (totalChapters > 0) {
+                            (((chapterIndex.toFloat() + (activePermille / 1000f)) / totalChapters.toFloat()) * 100f)
+                                .roundToInt().coerceIn(0, 100)
+                        } else 0
+                        "$bookPct%"
                     }
                     val progressSummary = when {
                         pageMode == ReaderPageMode.PAGED && pages.isNotEmpty() -> {
                             val pagePart = "P. ${safePageIndex + 1}/${pages.size}"
                             if (totalChapters > 1) {
-                                "Ch. ${chapterIndex + 1}/$totalChapters • $pagePart • $bookPct%"
+                                "Ch. ${chapterIndex + 1}/$activeChTotal • $pagePart • $statSuffix"
                             } else {
-                                "$pagePart • $bookPct%"
+                                "$pagePart • $statSuffix"
                             }
                         }
-                        totalChapters > 1 -> "Ch. ${chapterIndex + 1}/$totalChapters • $bookPct%"
-                        else -> "$bookPct% read"
+                        totalChapters > 1 -> "Ch. ${chapterIndex + 1}/$activeChTotal • $statSuffix"
+                        else -> statSuffix
                     }
                     val hudActions = buildList {
                         add(
@@ -2023,6 +2079,8 @@ class TextReaderScreen(
                             lookupEnabled = lookupEnabled,
                             isLookingUp = isLookingUp,
                             result = lookupResult,
+                            bookPrimaryDictId = bookPrimaryDictId,
+                            onSetBookPrimaryDict = { dictId -> viewModel.setBookPrimaryDictionary(dictId) },
                             onAddNote = { viewModel.startNoteWordSelection() },
                             onEditNote = { note -> viewModel.openExistingNoteEditor(note) },
                             onDismiss = { viewModel.dismissLookup() },
@@ -2075,41 +2133,66 @@ private fun ChapterProgressLabel(
     totalChapters: Int,
     chapterIndex: Int,
     progressMode: ReaderProgressMode,
+    excludeBackMatter: Boolean,
+    narrativeBounds: NarrativeBounds?,
     fallbackTitle: String,
     readPermille: () -> Int,
     onCycleProgressMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val progressText by remember(totalChapters, chapterIndex, progressMode, fallbackTitle) {
+    val progressText by remember(
+        totalChapters,
+        chapterIndex,
+        progressMode,
+        excludeBackMatter,
+        narrativeBounds,
+        fallbackTitle,
+    ) {
         derivedStateOf {
             if (totalChapters > 0) {
                 val permille = readPermille()
-                when (progressMode) {
-                    ReaderProgressMode.BOOK -> {
-                        val bookPct = (
-                            ((chapterIndex.toFloat() + (permille / 1000f)) / totalChapters.toFloat()) * 100f
-                            ).roundToInt().coerceIn(0, 100)
-                        if (totalChapters > 1) {
-                            "Ch. ${chapterIndex + 1}/$totalChapters • $bookPct%"
-                        } else {
-                            "$bookPct% book"
+                val chapterPct = (permille / 10).coerceIn(0, 100)
+                val activeTotal = if (excludeBackMatter && narrativeBounds != null && narrativeBounds.narrativeCount > 0) {
+                    narrativeBounds.narrativeCount
+                } else {
+                    totalChapters
+                }
+                val stats = narrativeBounds?.let {
+                    NarrativeProgressAnalyzer.computeProgress(
+                        bounds = it,
+                        currentUnitIndex = chapterIndex,
+                        unitScrollPermille = permille,
+                        excludeBackMatter = excludeBackMatter,
+                    )
+                }
+                val compact = if (stats != null) {
+                    NarrativeProgressAnalyzer.formatCompactLabel(
+                        mode = progressMode,
+                        stats = stats,
+                        chapterPercent = chapterPct,
+                    )
+                } else {
+                    when (progressMode) {
+                        ReaderProgressMode.BOOK -> {
+                            val bookPct = (
+                                ((chapterIndex.toFloat() + (permille / 1000f)) / totalChapters.toFloat()) * 100f
+                                ).roundToInt().coerceIn(0, 100)
+                            "$bookPct%"
                         }
+                        ReaderProgressMode.CHAPTER -> "$chapterPct% ch."
+                        ReaderProgressMode.TIME_LEFT,
+                        ReaderProgressMode.PAGES_LEFT,
+                        -> "${(((chapterIndex.toFloat() + (permille / 1000f)) / totalChapters.toFloat()) * 100f).roundToInt().coerceIn(0, 100)}%"
+                        ReaderProgressMode.HIDDEN -> null
                     }
-                    ReaderProgressMode.CHAPTER -> {
-                        val scrollPct = (permille / 10).coerceIn(0, 100)
-                        if (totalChapters > 1) {
-                            "Ch. ${chapterIndex + 1}/$totalChapters • $scrollPct% ch."
-                        } else {
-                            "$scrollPct% ch."
-                        }
+                }
+                when {
+                    compact == null -> if (totalChapters > 1) "Ch. ${chapterIndex + 1}/$activeTotal" else "•••"
+                    totalChapters > 1 -> {
+                        val prefix = if (stats?.inBackMatter == true) "Notes/Ref" else "Ch. ${chapterIndex + 1}/$activeTotal"
+                        "$prefix • $compact"
                     }
-                    ReaderProgressMode.HIDDEN -> {
-                        if (totalChapters > 1) {
-                            "Ch. ${chapterIndex + 1}/$totalChapters"
-                        } else {
-                            "•••"
-                        }
-                    }
+                    else -> compact
                 }
             } else {
                 fallbackTitle
@@ -2140,6 +2223,7 @@ internal fun LookupableReaderText(
     onLongPressChar: (Int) -> Unit,
     onDoubleTap: () -> Unit = {},
     onTap: () -> Unit = {},
+    boldRanges: List<Int> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val style = scaledReaderStyle(variant)
@@ -2151,13 +2235,14 @@ internal fun LookupableReaderText(
     val currentOnTap by rememberUpdatedState(onTapChar)
     val currentOnLongPress by rememberUpdatedState(onLongPressChar)
 
-    val annotatedText = remember(text, paragraphIndex, sliceOffsetInParagraph, savedAnchors, selectedAnchors) {
+    val annotatedText = remember(text, paragraphIndex, sliceOffsetInParagraph, savedAnchors, selectedAnchors, boldRanges) {
         WordNoteUtils.buildUnderlinedText(
             text = text,
             paragraphIndex = paragraphIndex,
             sliceOffsetInParagraph = sliceOffsetInParagraph,
             savedAnchors = savedAnchors,
             selectedAnchors = selectedAnchors,
+            boldRanges = boldRanges,
         )
     }
 
@@ -2223,6 +2308,8 @@ internal fun DictionaryOverlayCard(
     onAddNote: () -> Unit,
     onEditNote: (BookNoteEntity) -> Unit,
     onDismiss: () -> Unit,
+    bookPrimaryDictId: String? = null,
+    onSetBookPrimaryDict: ((String?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LightThemeTokens.colors
@@ -2263,34 +2350,63 @@ internal fun DictionaryOverlayCard(
             )
         }
 
-        if (hits.size > 1) {
+        if (hits.size > 1 || (activeHit != null && onSetBookPrimaryDict != null)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                hits.forEachIndexed { idx, hit ->
-                    val active = idx == selectedHitIdx
+                if (hits.size > 1) {
+                    hits.forEachIndexed { idx, hit ->
+                        val active = idx == selectedHitIdx
+                        val isBookFav = bookPrimaryDictId == hit.dictId
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    if (active) colors.content else colors.background,
+                                    RoundedCornerShape(4.dp),
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = colors.content.copy(alpha = if (active) 1f else 0.45f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { selectedHitIdx = idx }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            LightText(
+                                text = if (isBookFav) "★ ${hit.shortLabel}" else hit.shortLabel,
+                                variant = LightTextVariant.Detail,
+                                color = if (active) colors.background else colors.content,
+                            )
+                        }
+                    }
+                }
+                if (activeHit != null && onSetBookPrimaryDict != null) {
+                    val isPinnedForBook = bookPrimaryDictId == activeHit.dictId
                     Box(
                         modifier = Modifier
                             .background(
-                                if (active) colors.content else colors.background,
+                                if (isPinnedForBook) colors.content else colors.background,
                                 RoundedCornerShape(4.dp),
                             )
                             .border(
                                 width = 1.dp,
-                                color = colors.content.copy(alpha = if (active) 1f else 0.45f),
+                                color = colors.content.copy(alpha = if (isPinnedForBook) 1f else 0.45f),
                                 shape = RoundedCornerShape(4.dp),
                             )
-                            .lightClickable { selectedHitIdx = idx }
+                            .lightClickable {
+                                onSetBookPrimaryDict(if (isPinnedForBook) null else activeHit.dictId)
+                            }
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         LightText(
-                            text = hit.shortLabel,
+                            text = if (isPinnedForBook) "★ Book default" else "☆ Use for this book",
                             variant = LightTextVariant.Detail,
-                            color = if (active) colors.background else colors.content,
+                            color = if (isPinnedForBook) colors.background else colors.content,
                         )
                     }
                 }

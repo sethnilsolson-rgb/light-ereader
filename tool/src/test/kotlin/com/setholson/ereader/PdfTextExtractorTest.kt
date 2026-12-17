@@ -642,6 +642,97 @@ class PdfTextExtractorTest {
         assertTrue(result.book.pages[2].hasImage && result.book.pages[2].preferImageView, "Image quote page with only page number should prefer inline image view")
     }
 
+    @Test
+    fun tableWithBlankMiddleCell_keepsValuesUnderCorrectColumnHeaders() {
+        val stream = """
+            BT
+            /F2 11 Tf
+            1 0 0 1 60 700 Tm (Item) Tj
+            1 0 0 1 200 700 Tm (Category) Tj
+            1 0 0 1 360 700 Tm (Price) Tj
+            /F1 11 Tf
+            1 0 0 1 60 680 Tm (Compass) Tj
+            1 0 0 1 200 680 Tm (Gear) Tj
+            1 0 0 1 360 680 Tm ($25) Tj
+            1 0 0 1 60 660 Tm (Lantern) Tj
+            1 0 0 1 360 660 Tm ($40) Tj
+            1 0 0 1 60 640 Tm (Map) Tj
+            1 0 0 1 200 640 Tm (Paper) Tj
+            1 0 0 1 360 640 Tm ($10) Tj
+            ET
+        """.trimIndent()
+
+        val pdf = buildSimplePdf(
+            objects = listOf(
+                1 to "<< /Type /Catalog /Pages 2 0 R >>",
+                2 to "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>",
+                3 to "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+                4 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+                5 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+                6 to streamObject(stream.toByteArray(Charsets.ISO_8859_1), compress = false),
+            ),
+            rootObj = 1,
+        )
+
+        val result = assertIs<PdfTextExtractionResult.Success>(PdfTextExtractor.extractBytes(pdf))
+        val blocks = result.book.pages.single().blocks
+        val lanternBlock = blocks.firstOrNull { it.text.contains("Lantern") }
+        assertTrue(lanternBlock != null, "Expected Lantern row in blocks: $blocks")
+        assertTrue(
+            lanternBlock.text.contains("Price: $40"),
+            "Missing middle cell should map $40 to Price (not Category), got: ${lanternBlock.text}",
+        )
+        assertTrue(
+            !lanternBlock.text.contains("Category: $40"),
+            "Price must not shift into Category column, got: ${lanternBlock.text}",
+        )
+    }
+
+    @Test
+    fun inlineBoldWordsAndLeadIns_preserveExactBoldRangesAndParagraphBreaks() {
+        val stream = """
+            BT
+            /F1 11 Tf
+            1 0 0 1 60 700 Tm (Normal opening sentence ends cleanly.) Tj
+            /F2 11 Tf
+            1 0 0 1 60 684 Tm (Key Insight:) Tj
+            /F1 11 Tf
+            1 0 0 1 132 684 Tm (Keep bold lead-ins clean with ) Tj
+            /F2 11 Tf
+            1 0 0 1 290 684 Tm (emphasis) Tj
+            /F1 11 Tf
+            1 0 0 1 345 684 Tm ( preserved.) Tj
+            ET
+        """.trimIndent()
+
+        val pdf = buildSimplePdf(
+            objects = listOf(
+                1 to "<< /Type /Catalog /Pages 2 0 R >>",
+                2 to "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>",
+                3 to "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+                4 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+                5 to "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+                6 to streamObject(stream.toByteArray(Charsets.ISO_8859_1), compress = false),
+            ),
+            rootObj = 1,
+        )
+
+        val result = assertIs<PdfTextExtractionResult.Success>(PdfTextExtractor.extractBytes(pdf))
+        val blocks = result.book.pages.single().blocks
+        val insightBlock = blocks.firstOrNull { it.text.startsWith("Key Insight:") }
+        assertTrue(insightBlock != null, "Bold lead-in should start its own paragraph: $blocks")
+        assertTrue(insightBlock.boldRanges.size >= 4, "Expected bold ranges for 'Key Insight:' and 'emphasis': ${insightBlock.boldRanges}")
+        val boldSubstrings = buildList {
+            var i = 0
+            while (i + 1 < insightBlock.boldRanges.size) {
+                add(insightBlock.text.substring(insightBlock.boldRanges[i], insightBlock.boldRanges[i + 1]))
+                i += 2
+            }
+        }
+        assertTrue(boldSubstrings.any { it.contains("Key Insight:") }, "Expected bold lead-in span, got $boldSubstrings")
+        assertTrue(boldSubstrings.any { it.contains("emphasis") }, "Expected inline bold word span, got $boldSubstrings")
+    }
+
     // -------------------------------------------------------------------------
     // Minimal synthetic PDF builder helpers for unit tests
     // -------------------------------------------------------------------------

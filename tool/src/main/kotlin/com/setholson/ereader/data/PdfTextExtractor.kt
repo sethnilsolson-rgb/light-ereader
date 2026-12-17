@@ -41,6 +41,7 @@ enum class PdfExtractionMode(
 data class CachedPdfTextBlock(
     val text: String,
     val isHeading: Boolean = false,
+    val boldRanges: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -83,7 +84,7 @@ sealed class PdfTextExtractionResult {
  */
 object PdfTextExtractor {
 
-    const val EXTRACTOR_VERSION = 3
+    const val EXTRACTOR_VERSION = 4
 
     private const val MAX_PDF_BYTES = 120 * 1024 * 1024 // 120 MB safety guard
     private const val MAX_DECOMPRESSED_STREAM_BYTES = 32 * 1024 * 1024
@@ -1762,9 +1763,9 @@ object PdfTextExtractor {
                                         }
                                         is PdfVal.Num -> {
                                             val disp = (-item.value.toFloat() / 1000f) * fontSize * horizScale
-                                            // Large horizontal jump (> 1.4 ems) indicates a column gutter,
-                                            // table cell, or reposition — split into separate positioned runs
-                                            if (abs(item.value) > 1400.0) {
+                                            // Large horizontal jump (> 1.15 ems forward or > 1.4 ems back)
+                                            // indicates a column gutter, table cell, or reposition — split into separate positioned runs
+                                            if (item.value < -1150.0 || item.value > 1400.0) {
                                                 flushSegment()
                                                 tm = Matrix2D.translate(disp, 0f).concat(tm)
                                                 segStartTm = tm
@@ -1842,6 +1843,12 @@ object PdfTextExtractor {
         val text: String,
         val isBold: Boolean = false,
         val boldFraction: Float = 0f,
+        val boldRanges: List<Int> = emptyList(),
+    )
+
+    private data class JoinedLine(
+        val text: String,
+        val boldRanges: List<Int>,
     )
 
     private fun computeBoldFraction(bucket: List<TextRun>): Float {
@@ -1862,12 +1869,13 @@ object PdfTextExtractor {
             val trimmed = run.text.trim()
             if (trimmed.isEmpty()) continue
             var dupIdx = -1
-            val startCheck = max(0, out.size - 6)
+            val startCheck = max(0, out.size - 12)
+            val xyTol = max(1.2f, run.fontSize * 0.11f)
             for (i in out.size - 1 downTo startCheck) {
                 val prev = out[i]
                 if (prev.text.trim() == trimmed &&
-                    abs(prev.x - run.x) <= 1.2f &&
-                    abs(prev.y - run.y) <= 1.2f
+                    abs(prev.x - run.x) <= xyTol &&
+                    abs(prev.y - run.y) <= xyTol
                 ) {
                     dupIdx = i
                     break
@@ -1911,13 +1919,88 @@ object PdfTextExtractor {
         }
     }
 
-    private fun joinRunsToLineText(bucket: List<TextRun>): String {
+    private fun normalizeLineAndBold(raw: String, rawBoldFlags: BooleanArray): JoinedLine {
+        val len = raw.length
+        if (len == 0) return JoinedLine("", emptyList())
+
+        // Collapse whitespace runs + trim while preserving per-character bold flags
+        val outChars = StringBuilder(len)
+        val outBold = ArrayList<Boolean>(len)
+        var prevWasSpace = true
+        for (i in 0 until len) {
+            val c = raw[i]
+            val isWs = c == ' ' || c == '\t' || c == '\u00A0'
+            if (isWs) {
+                if (!prevWasSpace) {
+                    outChars.append(' ')
+                    outBold.add(false)
+                    prevWasSpace = true
+                }
+            } else {
+                outChars.append(c)
+                outBold.add(if (i < rawBoldFlags.size) rawBoldFlags[i] else false)
+                prevWasSpace = false
+            }
+        }
+        if (outChars.isNotEmpty() && outChars.last() == ' ') {
+            outChars.deleteCharAt(outChars.length - 1)
+            outBold.removeAt(outBold.lastIndex)
+        }
+        if (outChars.isEmpty()) return JoinedLine("", emptyList())
+
+        var text = outChars.toString()
+        val collapsed = collapseTrackedLetters(text)
+        if (collapsed != text) {
+            // Recompute simple bold flag array if tracked caps were collapsed
+            val wasMostlyBold = outBold.count { it } * 2 >= outBold.size
+            text = collapsed
+            outBold.clear()
+            repeat(text.length) { outBold.add(wasMostlyBold) }
+        }
+
+        // Convert per-char bold flags into clean [start, end] pairs, bridging single spaces between bold words
+        for (i in 1 until outBold.size - 1) {
+            if (!outBold[i] && text[i] == ' ' && outBold[i - 1] && outBold[i + 1]) {
+                outBold[i] = true
+            }
+        }
+
+        val ranges = ArrayList<Int>()
+        var spanStart = -1
+        for (i in outBold.indices) {
+            if (outBold[i]) {
+                if (spanStart < 0) spanStart = i
+            } else if (spanStart >= 0) {
+                ranges.add(spanStart)
+                ranges.add(i)
+                spanStart = -1
+            }
+        }
+        if (spanStart >= 0) {
+            ranges.add(spanStart)
+            ranges.add(outBold.size)
+        }
+
+        return JoinedLine(text = text, boldRanges = ranges)
+    }
+
+    private fun joinRunsToLineWithBold(bucket: List<TextRun>): JoinedLine {
         val sb = StringBuilder()
+        val boldFlags = ArrayList<Boolean>()
         var prevEndX = Float.NaN
         var prevRun: TextRun? = null
         for (r in bucket) {
             val t = r.text
+            if (t.isEmpty()) continue
             if (sb.isNotEmpty() && !prevEndX.isNaN() && prevRun != null) {
+                // Guard against duplicate overlapping glyph stamps that fall completely inside prevRun
+                if (r.x < prevEndX - r.fontSize * 0.35f &&
+                    r.endX <= prevEndX + 0.6f &&
+                    t.trim().isNotEmpty() &&
+                    prevRun.text.trim().endsWith(t.trim())
+                ) {
+                    continue
+                }
                 val gap = r.x - prevEndX
                 val lastChar = sb.last()
                 val firstChar = t.first()
@@ -1933,14 +2016,70 @@ object PdfTextExtractor {
                     !lastChar.isWhitespace() &&
                     !firstChar.isWhitespace() &&
                     (!suppressPunct || gap > threshold * 1.65f)
-                if (needsSpace) sb.append(' ')
+                if (needsSpace) {
+                    sb.append(' ')
+                    boldFlags.add(false)
+                }
             }
             sb.append(t)
+            for (ch in t) {
+                boldFlags.add(r.isBold && !ch.isWhitespace())
+            }
             prevEndX = max(prevEndX.takeIf { !it.isNaN() } ?: r.endX, r.endX)
             prevRun = r
         }
-        val joined = sb.toString().replace(Regex("[ \\t\\u00A0]+"), " ").trim()
-        return collapseTrackedLetters(joined)
+        val flagArr = BooleanArray(boldFlags.size) { boldFlags[it] }
+        return normalizeLineAndBold(sb.toString(), flagArr)
+    }
+
+    private fun joinRunsToLineText(bucket: List<TextRun>): String =
+        joinRunsToLineWithBold(bucket).text
+
+    private fun sortBucketRuns(bucket: MutableList<TextRun>) {
+        // Stable X ordering that respects streamIndex whenever two runs share nearly identical X
+        bucket.sortWith { a, b ->
+            val dx = a.x - b.x
+            if (abs(dx) <= 0.45f) {
+                a.streamIndex.compareTo(b.streamIndex)
+            } else {
+                dx.compareTo(0f)
+            }
+        }
+    }
+
+    private fun groupRunsIntoClosestYBuckets(
+        runs: List<TextRun>,
+        pageBodyFontSize: Float,
+    ): List<MutableList<TextRun>> {
+        val sortedByY = runs.sortedWith(
+            compareByDescending<TextRun> { it.y }
+                .thenBy { it.x }
+                .thenBy { it.streamIndex }
+        )
+        val buckets = ArrayList<MutableList<TextRun>>()
+        for (run in sortedByY) {
+            val runIsDropCap = isDropCapCandidateRun(run, pageBodyFontSize)
+            var bestBucket: MutableList<TextRun>? = null
+            var bestDy = Float.POSITIVE_INFINITY
+            if (!runIsDropCap) {
+                for (bucket in buckets) {
+                    val ref = bucket.first()
+                    if (isDropCapCandidateRun(ref, pageBodyFontSize)) continue
+                    val tol = max(1.8f, min(ref.fontSize, run.fontSize) * 0.32f)
+                    val dy = abs(ref.y - run.y)
+                    if (dy <= tol && dy < bestDy) {
+                        bestDy = dy
+                        bestBucket = bucket
+                    }
+                }
+            }
+            if (bestBucket != null) {
+                bestBucket.add(run)
+            } else {
+                buckets.add(mutableListOf(run))
+            }
+        }
+        return buckets
     }
 
     private fun reflowStreamOrder(
@@ -1953,8 +2092,8 @@ object PdfTextExtractor {
 
         fun flushBucket() {
             if (curBucket.isEmpty()) return
-            val txt = joinRunsToLineText(curBucket)
-            if (txt.isNotEmpty()) {
+            val joined = joinRunsToLineWithBold(curBucket)
+            if (joined.text.isNotEmpty()) {
                 val medianSize = curBucket.map { it.fontSize }.sorted()[curBucket.size / 2]
                 val bf = computeBoldFraction(curBucket)
                 lines.add(
@@ -1963,9 +2102,10 @@ object PdfTextExtractor {
                         minX = curBucket.minOf { it.x },
                         maxX = curBucket.maxOf { it.endX },
                         fontSize = medianSize,
-                        text = txt,
+                        text = joined.text,
                         isBold = bf >= 0.85f,
                         boldFraction = bf,
+                        boldRanges = joined.boldRanges,
                     )
                 )
             }
@@ -1979,7 +2119,7 @@ object PdfTextExtractor {
             }
             val first = curBucket.first()
             val last = curBucket.last()
-            val tolY = max(2.5f, min(first.fontSize, run.fontSize) * 0.45f)
+            val tolY = max(1.8f, min(first.fontSize, run.fontSize) * 0.34f)
             val sameLine = abs(first.y - run.y) <= tolY && run.x >= last.x - run.fontSize * 0.5f
             if (sameLine) {
                 curBucket.add(run)
@@ -2001,35 +2141,21 @@ object PdfTextExtractor {
         runs: List<TextRun>,
         pageBodyFontSize: Float,
     ): List<CachedPdfTextBlock> {
-        val sortedByY = runs.sortedWith(
-            compareByDescending<TextRun> { it.y }
-                .thenBy { it.x }
-                .thenBy { it.streamIndex }
-        )
-        val lineBuckets = ArrayList<MutableList<TextRun>>()
-        for (run in sortedByY) {
-            val runIsDropCap = isDropCapCandidateRun(run, pageBodyFontSize)
-            val existing = if (runIsDropCap) null else lineBuckets.firstOrNull { bucket ->
-                val ref = bucket.first()
-                if (isDropCapCandidateRun(ref, pageBodyFontSize)) return@firstOrNull false
-                val tol = max(2.5f, min(ref.fontSize, run.fontSize) * 0.45f)
-                abs(ref.y - run.y) <= tol
-            }
-            if (existing != null) existing.add(run) else lineBuckets.add(mutableListOf(run))
-        }
+        val lineBuckets = groupRunsIntoClosestYBuckets(runs, pageBodyFontSize)
 
         val lines = lineBuckets.mapNotNull { bucket ->
-            bucket.sortWith(compareBy<TextRun> { it.x }.thenBy { it.streamIndex })
-            val txt = joinRunsToLineText(bucket)
+            sortBucketRuns(bucket)
+            val joined = joinRunsToLineWithBold(bucket)
             val bf = computeBoldFraction(bucket)
-            if (txt.isEmpty()) null else VisualLine(
+            if (joined.text.isEmpty()) null else VisualLine(
                 y = bucket.first().y,
                 minX = bucket.first().x,
                 maxX = bucket.maxOf { it.endX },
                 fontSize = bucket.map { it.fontSize }.sorted()[bucket.size / 2],
-                text = txt,
+                text = joined.text,
                 isBold = bf >= 0.85f,
                 boldFraction = bf,
+                boldRanges = joined.boldRanges,
             )
         }.sortedByDescending { it.y }
 
@@ -2076,10 +2202,13 @@ object PdfTextExtractor {
                 val addSpace = (dc.text == "A" || dc.text == "I") &&
                     firstTargetChar != null &&
                     (firstTargetChar.isUpperCase() || gap > bodyFontSize * 0.75f)
+                val prefixLen = if (addSpace) 2 else 1
                 val mergedText = if (addSpace) "${dc.text} ${target.text}" else "${dc.text}${target.text}"
+                val shiftedBold = target.boldRanges.map { it + prefixLen }
                 updated[bestIdx] = target.copy(
                     minX = min(dc.minX, target.minX),
                     text = mergedText,
+                    boldRanges = shiftedBold,
                 )
                 consumed.add(i)
             }
@@ -2092,34 +2221,19 @@ object PdfTextExtractor {
         runs: List<TextRun>,
         pageBodyFontSize: Float,
     ): List<CachedPdfTextBlock> {
-        // 1. Group runs by Y coordinate, then split wide horizontal gaps into separate LineSegments
+        // 1. Group runs by closest Y coordinate, then split wide horizontal gaps into separate LineSegments
         //    so side-by-side columns, callout boxes, tables, and sidebars stay completely un-interleaved.
-        val sortedByY = runs.sortedWith(
-            compareByDescending<TextRun> { it.y }
-                .thenBy { it.x }
-                .thenBy { it.streamIndex }
-        )
-        val yBuckets = ArrayList<MutableList<TextRun>>()
-        for (run in sortedByY) {
-            val runIsDropCap = isDropCapCandidateRun(run, pageBodyFontSize)
-            val existing = if (runIsDropCap) null else yBuckets.firstOrNull { bucket ->
-                val ref = bucket.first()
-                if (isDropCapCandidateRun(ref, pageBodyFontSize)) return@firstOrNull false
-                val tol = max(2.5f, min(ref.fontSize, run.fontSize) * 0.45f)
-                abs(ref.y - run.y) <= tol
-            }
-            if (existing != null) existing.add(run) else yBuckets.add(mutableListOf(run))
-        }
+        val yBuckets = groupRunsIntoClosestYBuckets(runs, pageBodyFontSize)
 
         val rawSegments = ArrayList<VisualLine>()
         for (bucket in yBuckets) {
-            bucket.sortWith(compareBy<TextRun> { it.x }.thenBy { it.streamIndex })
+            sortBucketRuns(bucket)
             val cur = ArrayList<TextRun>()
 
             fun flushSeg() {
                 if (cur.isEmpty()) return
-                val txt = joinRunsToLineText(cur)
-                if (txt.isNotEmpty()) {
+                val joined = joinRunsToLineWithBold(cur)
+                if (joined.text.isNotEmpty()) {
                     val bf = computeBoldFraction(cur)
                     rawSegments.add(
                         VisualLine(
@@ -2127,9 +2241,10 @@ object PdfTextExtractor {
                             minX = cur.minOf { it.x },
                             maxX = cur.maxOf { it.endX },
                             fontSize = cur.map { it.fontSize }.sorted()[cur.size / 2],
-                            text = txt,
+                            text = joined.text,
                             isBold = bf >= 0.85f,
                             boldFraction = bf,
+                            boldRanges = joined.boldRanges,
                         )
                     )
                 }
@@ -2141,7 +2256,7 @@ object PdfTextExtractor {
             for (r in bucket) {
                 if (cur.isNotEmpty() && !prevEndX.isNaN()) {
                     val gap = r.x - prevEndX
-                    val splitThreshold = max(prevSize * 2.2f, 20f)
+                    val splitThreshold = max(prevSize * 1.95f, 16f)
                     if (gap > splitThreshold) {
                         flushSeg()
                     }
@@ -2172,13 +2287,22 @@ object PdfTextExtractor {
         val sorted = segments.sortedWith(compareByDescending<VisualLine> { it.y }.thenBy { it.minX })
         val rows = ArrayList<MutableList<VisualLine>>()
         for (seg in sorted) {
-            val existing = rows.lastOrNull()?.takeIf { row ->
+            var bestRow: MutableList<VisualLine>? = null
+            var bestDy = Float.POSITIVE_INFINITY
+            // Check recent rows so tightly stacked table rows match their exact baseline
+            val startIdx = max(0, rows.size - 4)
+            for (i in rows.size - 1 downTo startIdx) {
+                val row = rows[i]
                 val ref = row.first()
-                val tol = max(2.5f, min(ref.fontSize, seg.fontSize) * 0.45f)
-                abs(ref.y - seg.y) <= tol
+                val tol = max(1.8f, min(ref.fontSize, seg.fontSize) * 0.34f)
+                val dy = abs(ref.y - seg.y)
+                if (dy <= tol && dy < bestDy) {
+                    bestDy = dy
+                    bestRow = row
+                }
             }
-            if (existing != null) {
-                existing.add(seg)
+            if (bestRow != null) {
+                bestRow.add(seg)
             } else {
                 rows.add(mutableListOf(seg))
             }
@@ -2328,38 +2452,67 @@ object PdfTextExtractor {
         return false
     }
 
+    private data class ColumnSlot(
+        var minX: Float,
+        var maxX: Float,
+    ) {
+        val centerX: Float get() = (minX + maxX) * 0.5f
+    }
+
+    private fun buildTableColumnSlots(
+        tableRows: List<List<VisualLine>>,
+        bodyFontSize: Float,
+    ): List<ColumnSlot> {
+        val multiCellSegs = tableRows.filter { it.size >= 2 }.flatten()
+        val sourceSegs = if (multiCellSegs.isNotEmpty()) multiCellSegs else tableRows.flatten()
+        if (sourceSegs.isEmpty()) return emptyList()
+
+        val sorted = sourceSegs.sortedBy { it.minX }
+        val mergeGap = max(bodyFontSize * 0.45f, 4f)
+        val slots = ArrayList<ColumnSlot>()
+        for (seg in sorted) {
+            val last = slots.lastOrNull()
+            if (last != null && seg.minX <= last.maxX + mergeGap) {
+                last.maxX = max(last.maxX, seg.maxX)
+            } else {
+                slots.add(ColumnSlot(seg.minX, seg.maxX))
+            }
+        }
+        return slots
+    }
+
+    private fun bestColumnSlotIndex(seg: VisualLine, slots: List<ColumnSlot>): Int {
+        if (slots.size <= 1) return 0
+        var bestIdx = 0
+        var bestOverlap = -1f
+        for (i in slots.indices) {
+            val slot = slots[i]
+            val overlap = min(seg.maxX, slot.maxX) - max(seg.minX, slot.minX)
+            if (overlap > bestOverlap) {
+                bestOverlap = overlap
+                bestIdx = i
+            }
+        }
+        if (bestOverlap > 0f) return bestIdx
+        val segCenter = (seg.minX + seg.maxX) * 0.5f
+        return slots.indices.minByOrNull { i ->
+            min(
+                abs(seg.minX - slots[i].minX),
+                abs(segCenter - slots[i].centerX),
+            )
+        } ?: 0
+    }
+
     private fun formatTableRows(
         rows: List<List<VisualLine>>,
         bodyFontSize: Float,
     ): List<CachedPdfTextBlock> {
-        // Merge wrapped single-cell continuation lines into the matching column of the row above
-        val mergedRows = ArrayList<MutableList<VisualLine>>()
-        for (row in rows) {
-            if (row.size == 1 && mergedRows.isNotEmpty() && mergedRows.last().size >= 2) {
-                val cell = row.first()
-                val prevRow = mergedRows.last()
-                val dy = prevRow.first().y - cell.y
-                if (dy > 0f && dy <= max(bodyFontSize * 1.9f, 22f)) {
-                    val bestCol = prevRow.indices.minByOrNull { idx -> abs(prevRow[idx].minX - cell.minX) }
-                    if (bestCol != null && abs(prevRow[bestCol].minX - cell.minX) <= bodyFontSize * 3.5f) {
-                        val existing = prevRow[bestCol]
-                        prevRow[bestCol] = existing.copy(
-                            maxX = max(existing.maxX, cell.maxX),
-                            text = "${existing.text} ${cell.text}".replace(Regex("\\s+"), " ").trim(),
-                        )
-                        continue
-                    }
-                }
-            }
-            mergedRows.add(row.toMutableList())
-        }
-
         val blocks = ArrayList<CachedPdfTextBlock>()
         var dataRowsStartIdx = 0
 
         // Separate any leading single-line table title (e.g., "Table 1: Quarterly Results")
-        if (mergedRows.size >= 3 && mergedRows[0].size == 1) {
-            val titleSeg = mergedRows[0][0]
+        if (rows.size >= 3 && rows[0].size == 1) {
+            val titleSeg = rows[0][0]
             blocks.add(
                 CachedPdfTextBlock(
                     text = titleSeg.text.trim(),
@@ -2369,37 +2522,127 @@ object PdfTextExtractor {
             dataRowsStartIdx = 1
         }
 
-        val tableRows = mergedRows.subList(dataRowsStartIdx, mergedRows.size).filter { it.isNotEmpty() }
-        if (tableRows.isEmpty()) return blocks
+        val rawTableRows = rows.subList(dataRowsStartIdx, rows.size).filter { it.isNotEmpty() }
+        if (rawTableRows.isEmpty()) return blocks
 
-        // Detect header row (first row is bold/larger, OR has non-numeric headers above numeric data)
-        val firstRow = tableRows.first()
-        val secondRow = tableRows.getOrNull(1)
-        val firstRowHasDigits = firstRow.any { isNumericOrShortDataCell(it.text) }
-        val secondRowHasDigits = secondRow?.any { isNumericOrShortDataCell(it.text) } == true
-        val hasHeaderRow = tableRows.size >= 2 && firstRow.size >= 2 && (
-            firstRow.all { it.isBold || it.fontSize >= bodyFontSize * 1.06f } ||
-                (!firstRowHasDigits && secondRowHasDigits && firstRow.size == secondRow?.size)
-            )
+        // 1. Cluster all multi-cell X-intervals into canonical left-to-right column slots
+        val slots = buildTableColumnSlots(rawTableRows, bodyFontSize)
+        val numCols = slots.size.coerceAtLeast(1)
 
-        val headers: List<String>? = if (hasHeaderRow) firstRow.map { it.text.trim() } else null
-        if (headers != null) {
-            blocks.add(CachedPdfTextBlock(text = headers.joinToString(" | "), isHeading = true))
+        data class AlignedRow(
+            val y: Float,
+            val cells: Array<String>,
+            val isAllBoldOrLarge: Boolean,
+        ) {
+            fun occupiedCount(): Int = cells.count { it.isNotBlank() }
         }
 
-        val startBody = if (headers != null) 1 else 0
-        for (rIdx in startBody until tableRows.size) {
-            val row = tableRows[rIdx]
-            val cells = row.map { it.text.trim() }.filter { it.isNotEmpty() }
-            if (cells.isEmpty()) continue
-            val formatted = when {
-                cells.size == 1 -> cells[0]
-                cells.size == 2 -> "• ${cells[0]} — ${cells[1]}"
-                headers != null && cells.size == headers.size && cells.sumOf { it.length } > 48 -> {
-                    val details = (1 until cells.size).joinToString("\n") { c -> "${headers[c]}: ${cells[c]}" }
-                    "• ${cells[0]}\n$details"
+        // 2. Align every visual row into its exact column slots (preserving empty cells!)
+        val alignedRows = ArrayList<AlignedRow>(rawTableRows.size)
+        for (row in rawTableRows) {
+            val cells = Array(numCols) { "" }
+            val rowY = row.first().y
+            for (seg in row.sortedBy { it.minX }) {
+                val colIdx = bestColumnSlotIndex(seg, slots).coerceIn(0, numCols - 1)
+                val segTxt = seg.text.trim()
+                if (segTxt.isNotEmpty()) {
+                    cells[colIdx] = if (cells[colIdx].isEmpty()) segTxt else "${cells[colIdx]} $segTxt"
                 }
-                else -> "• ${cells.joinToString(" | ")}"
+            }
+            val isAllBoldOrLarge = row.all { it.isBold || it.fontSize >= bodyFontSize * 1.06f }
+            val current = AlignedRow(rowY, cells, isAllBoldOrLarge)
+
+            // Merge wrapped continuation rows into the exact same column(s) of the previous row
+            val prev = alignedRows.lastOrNull()
+            val dy = if (prev != null) prev.y - current.y else Float.POSITIVE_INFINITY
+            val isTightWrap = prev != null &&
+                dy > 0f &&
+                dy <= max(bodyFontSize * 1.85f, 21f) &&
+                current.occupiedCount() < prev.occupiedCount() &&
+                current.cells[0].isBlank() &&
+                (0 until numCols).all { c -> current.cells[c].isBlank() || prev.cells[c].isNotBlank() }
+
+            val isSingleCellContinuation = prev != null &&
+                dy > 0f &&
+                dy <= max(bodyFontSize * 1.85f, 21f) &&
+                current.occupiedCount() == 1 &&
+                prev.occupiedCount() >= 2 &&
+                !current.isAllBoldOrLarge &&
+                (0 until numCols).any { c -> current.cells[c].isNotBlank() && prev.cells[c].isNotBlank() }
+
+            if (prev != null && (isTightWrap || isSingleCellContinuation)) {
+                for (c in 0 until numCols) {
+                    val add = current.cells[c]
+                    if (add.isNotBlank()) {
+                        prev.cells[c] = if (prev.cells[c].isBlank()) {
+                            add
+                        } else {
+                            "${prev.cells[c]} $add".replace(Regex("\\s+"), " ").trim()
+                        }
+                    }
+                }
+            } else {
+                alignedRows.add(current)
+            }
+        }
+
+        if (alignedRows.isEmpty()) return blocks
+
+        // 3. Detect header row using aligned column slots
+        val firstRow = alignedRows.first()
+        val secondRow = alignedRows.getOrNull(1)
+        val firstNonBlank = firstRow.cells.filter { it.isNotBlank() }
+        val firstRowHasDigits = firstNonBlank.any { isNumericOrShortDataCell(it) }
+        val secondRowHasDigits = secondRow?.cells?.any { it.isNotBlank() && isNumericOrShortDataCell(it) } == true
+        val hasHeaderRow = alignedRows.size >= 2 && firstNonBlank.size >= 2 && (
+            firstRow.isAllBoldOrLarge ||
+                (!firstRowHasDigits && secondRowHasDigits)
+            )
+
+        val headers: Array<String>? = if (hasHeaderRow) firstRow.cells else null
+        if (headers != null) {
+            blocks.add(
+                CachedPdfTextBlock(
+                    text = headers.filter { it.isNotBlank() }.joinToString(" | "),
+                    isHeading = true,
+                )
+            )
+        }
+
+        // 4. Emit every data row with exact column-to-header mapping so missing cells NEVER shift columns
+        val startBody = if (headers != null) 1 else 0
+        for (rIdx in startBody until alignedRows.size) {
+            val cells = alignedRows[rIdx].cells
+            val populatedCols = (0 until numCols).filter { cells[it].isNotBlank() }
+            if (populatedCols.isEmpty()) continue
+
+            val hasGapsWithHeaders = headers != null && numCols >= 3 && populatedCols.size < numCols
+            val totalLen = populatedCols.sumOf { cells[it].length }
+
+            val formatted = when {
+                populatedCols.size == 1 -> {
+                    val c = populatedCols[0]
+                    val hdr = headers?.getOrNull(c)?.takeIf { it.isNotBlank() }
+                    if (hdr != null && c > 0) "• $hdr: ${cells[c]}" else cells[c]
+                }
+                numCols == 2 && populatedCols.size == 2 -> {
+                    "• ${cells[populatedCols[0]]} — ${cells[populatedCols[1]]}"
+                }
+                headers != null && (hasGapsWithHeaders || totalLen > 48) -> {
+                    val primaryCol = populatedCols.first()
+                    val primaryHdr = headers.getOrNull(primaryCol)?.takeIf { it.isNotBlank() }
+                    val primaryText = if (primaryCol > 0 && primaryHdr != null) {
+                        "$primaryHdr: ${cells[primaryCol]}"
+                    } else {
+                        cells[primaryCol]
+                    }
+                    val details = populatedCols.drop(1).joinToString("\n") { c ->
+                        val hdr = headers.getOrNull(c)?.takeIf { it.isNotBlank() }
+                        if (hdr != null) "$hdr: ${cells[c]}" else cells[c]
+                    }
+                    "• $primaryText\n$details"
+                }
+                else -> "• ${populatedCols.joinToString(" | ") { cells[it] }}"
             }
             blocks.add(CachedPdfTextBlock(text = formatted, isHeading = false))
         }
@@ -2474,19 +2717,25 @@ object PdfTextExtractor {
         var current = sorted.first()
         for (i in 1 until sorted.size) {
             val next = sorted[i]
-            val tolY = max(2.5f, min(current.fontSize, next.fontSize) * 0.45f)
+            val tolY = max(1.8f, min(current.fontSize, next.fontSize) * 0.34f)
             if (abs(current.y - next.y) <= tolY) {
                 val cLen = current.text.count { !it.isWhitespace() }.coerceAtLeast(1)
                 val nLen = next.text.count { !it.isWhitespace() }.coerceAtLeast(1)
                 val combinedBf = (current.boldFraction * cLen + next.boldFraction * nLen) / (cLen + nLen)
+                val nextOffset = current.text.length + 1
+                val mergedBold = buildList {
+                    addAll(current.boldRanges)
+                    next.boldRanges.forEach { add(it + nextOffset) }
+                }
                 current = VisualLine(
                     y = current.y,
                     minX = min(current.minX, next.minX),
                     maxX = max(current.maxX, next.maxX),
                     fontSize = max(current.fontSize, next.fontSize),
-                    text = "${current.text} ${next.text}".replace(Regex("\\s+"), " ").trim(),
+                    text = "${current.text} ${next.text}",
                     isBold = combinedBf >= 0.85f,
                     boldFraction = combinedBf,
+                    boldRanges = mergedBold,
                 )
             } else {
                 out.add(current)
@@ -2728,32 +2977,93 @@ object PdfTextExtractor {
 
         val blocks = ArrayList<CachedPdfTextBlock>()
         val paraBuf = StringBuilder()
+        val paraBold = ArrayList<Int>()
         var currentIsHeading = false
 
+        fun appendLineWithBold(line: VisualLine, offset: Int) {
+            paraBuf.append(line.text)
+            if (!currentIsHeading && line.boldRanges.size >= 2) {
+                var bi = 0
+                while (bi + 1 < line.boldRanges.size) {
+                    val s = offset + line.boldRanges[bi]
+                    val e = offset + line.boldRanges[bi + 1]
+                    if (e > s) {
+                        // Merge adjacent bold spans separated by 0..1 chars (e.g., wrapped bold phrase)
+                        if (paraBold.size >= 2 && s <= paraBold[paraBold.lastIndex] + 1) {
+                            paraBold[paraBold.lastIndex] = max(paraBold[paraBold.lastIndex], e)
+                        } else {
+                            paraBold.add(s)
+                            paraBold.add(e)
+                        }
+                    }
+                    bi += 2
+                }
+            }
+        }
+
         fun flushParagraph() {
-            val txt = paraBuf.toString().replace(Regex("\\s+"), " ").trim()
-            if (txt.isNotEmpty()) {
-                blocks.add(CachedPdfTextBlock(text = txt, isHeading = currentIsHeading))
+            val raw = paraBuf.toString().trim()
+            if (raw.isNotEmpty()) {
+                val trimLead = paraBuf.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                val validBold = if (currentIsHeading || paraBold.size < 2) {
+                    emptyList()
+                } else {
+                    buildList {
+                        var bi = 0
+                        while (bi + 1 < paraBold.size) {
+                            val s = (paraBold[bi] - trimLead).coerceIn(0, raw.length)
+                            val e = (paraBold[bi + 1] - trimLead).coerceIn(s, raw.length)
+                            if (e > s) {
+                                add(s)
+                                add(e)
+                            }
+                            bi += 2
+                        }
+                    }
+                }
+                blocks.add(
+                    CachedPdfTextBlock(
+                        text = raw,
+                        isHeading = currentIsHeading,
+                        boldRanges = validBold,
+                    )
+                )
             }
             paraBuf.clear()
+            paraBold.clear()
             currentIsHeading = false
+        }
+
+        fun isBoldLeadIn(line: VisualLine): Boolean {
+            if (line.isBold || line.boldRanges.size < 2) return false
+            val firstStart = line.boldRanges[0]
+            val firstEnd = line.boldRanges[1]
+            if (firstStart > 2 || firstEnd !in 2..52 || firstEnd >= line.text.length - 4) return false
+            val prefix = line.text.substring(firstStart, firstEnd).trim()
+            val afterChar = line.text.getOrNull(firstEnd)
+            return prefix.endsWith(":") || prefix.endsWith(".") || prefix.endsWith("—") ||
+                afterChar == ':' || afterChar == '.' || afterChar == '—' || afterChar == '-'
         }
 
         for ((idx, line) in lines.withIndex()) {
             val isHeadingLine = isHeadingFlags[idx]
             if (idx == 0) {
                 currentIsHeading = isHeadingLine
-                paraBuf.append(line.text)
+                appendLineWithBold(line, 0)
                 continue
             }
 
             val prev = lines[idx - 1]
             val dy = prev.y - line.y
             val largeVerticalGap = checkVerticalGaps && (dy > normalLineSpacing * 1.48f || dy < -pageBodyFontSize * 0.6f)
+            val prevEndedSentence = prev.text.endsWith(".") || prev.text.endsWith("?") || prev.text.endsWith("!") ||
+                prev.text.endsWith("\"") || prev.text.endsWith("”") || prev.text.endsWith("’")
             val isIndentedNewPara = !isHeadingLine &&
                 line.minX > typicalLeftMargin + pageBodyFontSize * 0.9f &&
-                (prev.text.endsWith(".") || prev.text.endsWith("?") || prev.text.endsWith("!") ||
-                    prev.text.endsWith("\"") || prev.text.endsWith("”") || prev.text.endsWith("’"))
+                prevEndedSentence
+            val isBoldLeadInStart = !isHeadingLine && !currentIsHeading &&
+                isBoldLeadIn(line) &&
+                (prevEndedSentence || dy > normalLineSpacing * 1.15f)
             val styleChanged = isHeadingLine != currentIsHeading
             val distinctHeadingTier = isHeadingLine && currentIsHeading && (
                 abs(prev.fontSize - line.fontSize) > max(prev.fontSize, line.fontSize) * 0.18f ||
@@ -2761,10 +3071,10 @@ object PdfTextExtractor {
                 )
             val bulletStart = bulletStartRegex.containsMatchIn(line.text)
 
-            if (largeVerticalGap || isIndentedNewPara || styleChanged || distinctHeadingTier || bulletStart) {
+            if (largeVerticalGap || isIndentedNewPara || isBoldLeadInStart || styleChanged || distinctHeadingTier || bulletStart) {
                 flushParagraph()
                 currentIsHeading = isHeadingLine
-                paraBuf.append(line.text)
+                appendLineWithBold(line, 0)
             } else {
                 // Smoothly join wrapped lines (and de-hyphenate broken words like "exam-" + "ple")
                 val curStr = paraBuf.toString()
@@ -2774,12 +3084,15 @@ object PdfTextExtractor {
                     line.text.firstOrNull()?.isLowerCase() == true
                 ) {
                     paraBuf.deleteCharAt(paraBuf.length - 1)
-                    paraBuf.append(line.text)
+                    if (paraBold.size >= 2 && paraBold[paraBold.lastIndex] > paraBuf.length) {
+                        paraBold[paraBold.lastIndex] = paraBuf.length
+                    }
+                    appendLineWithBold(line, paraBuf.length)
                 } else {
                     if (paraBuf.isNotEmpty() && !paraBuf.last().isWhitespace()) {
                         paraBuf.append(' ')
                     }
-                    paraBuf.append(line.text)
+                    appendLineWithBold(line, paraBuf.length)
                 }
             }
         }

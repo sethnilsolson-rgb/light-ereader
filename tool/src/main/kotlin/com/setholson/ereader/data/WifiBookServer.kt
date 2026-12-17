@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -18,15 +19,20 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
- * Lightweight built-in Wi-Fi HTTP server so users can drag-and-drop EPUB, PDF, TXT, or MD
- * books directly from any computer or phone browser on the same Wi-Fi network — no Light
- * Dashboard Tool Manager required.
+ * Lightweight built-in Wi-Fi HTTP server so users can:
+ * 1. Drag-and-drop EPUB, PDF, TXT, or MD books directly from any browser on the same Wi-Fi network.
+ * 2. Export a Full Backup (.zip with all books + notes + bookmarks + reading progress + per-book settings)
+ *    or Notes Backup (.zip) to carry everything over to another E-Reader build.
+ * 3. Upload & restore a backup .zip or .json right from the browser.
  */
 class WifiBookServer(
     private val booksDir: File,
+    private val repository: ReaderRepository? = null,
     private val onBookChanged: (String) -> Unit,
 ) {
     private var serverSocket: ServerSocket? = null
@@ -89,7 +95,7 @@ class WifiBookServer(
 
     private suspend fun handleClient(socket: Socket) {
         socket.use { client ->
-            client.soTimeout = 60_000
+            client.soTimeout = 120_000
             val input = BufferedInputStream(client.getInputStream(), 32 * 1024)
             val output = client.getOutputStream()
 
@@ -122,8 +128,23 @@ class WifiBookServer(
                     val jsonBody = buildBooksJson()
                     sendResponse(output, 200, "application/json; charset=utf-8", jsonBody.toByteArray(Charsets.UTF_8))
                 }
+                method == "GET" && path == "/api/backup/notes" -> {
+                    handleDownloadNotesBackup(output)
+                }
+                method == "GET" && path == "/api/backup/full" -> {
+                    handleDownloadFullBackup(output)
+                }
+                method == "POST" && path == "/api/backup/restore" -> {
+                    handleBackupRestoreUpload(input, output, query, contentLength)
+                }
                 method == "POST" && path == "/api/upload" -> {
-                    handleBinaryUpload(input, output, query, contentLength)
+                    val rawName = parseQueryParam(query, "name").orEmpty()
+                    val ext = rawName.substringAfterLast('.', "").lowercase(Locale.US)
+                    if (ext == "zip" || ext == "json") {
+                        handleBackupRestoreUpload(input, output, query, contentLength)
+                    } else {
+                        handleBinaryUpload(input, output, query, contentLength)
+                    }
                 }
                 method == "POST" && path == "/api/url" -> {
                     handleRemoteUrlUpload(input, output, contentLength)
@@ -138,6 +159,122 @@ class WifiBookServer(
         }
     }
 
+    private suspend fun handleDownloadNotesBackup(output: OutputStream) {
+        val repo = repository
+        if (repo == null) {
+            sendJson(output, 500, """{"ok":false,"error":"Backup service unavailable"}""")
+            return
+        }
+        val bookmarks = repo.getAllBookmarksSync()
+        val notes = repo.getAllNotesSync()
+        val progress = repo.getAllProgressSync()
+        val settings = repo.getPortableSettingsSync()
+        val zipBytes = EReaderNotesBackup.exportNotesZipBytes(
+            bookmarks = bookmarks,
+            notes = notes,
+            progress = progress,
+            settings = settings,
+        )
+        val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val fileName = "EReader-NotesBackup-$dateStamp.zip"
+        sendDownloadResponse(output, fileName, "application/zip", zipBytes)
+        onBookChanged("Exported notes backup (${notes.size} notes, ${bookmarks.size} bookmarks)")
+    }
+
+    private suspend fun handleDownloadFullBackup(output: OutputStream) {
+        val repo = repository
+        if (repo == null) {
+            sendJson(output, 500, """{"ok":false,"error":"Backup service unavailable"}""")
+            return
+        }
+        val bookmarks = repo.getAllBookmarksSync()
+        val notes = repo.getAllNotesSync()
+        val progress = repo.getAllProgressSync()
+        val settings = repo.getPortableSettingsSync()
+        val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val fileName = "EReader-FullBackup-$dateStamp.zip"
+        val tempZip = File(booksDir.parentFile ?: booksDir, ".wifi_full_backup_${System.currentTimeMillis()}.zip")
+        try {
+            val bookCount = FileOutputStream(tempZip).use { fos ->
+                EReaderNotesBackup.writeFullBackupZip(
+                    output = fos,
+                    booksDir = booksDir,
+                    bookmarks = bookmarks,
+                    notes = notes,
+                    progress = progress,
+                    settings = settings,
+                )
+            }
+            sendFileDownloadResponse(output, fileName, "application/zip", tempZip)
+            onBookChanged("Exported full backup ($bookCount books, ${notes.size} notes)")
+        } catch (t: Throwable) {
+            sendJson(output, 500, """{"ok":false,"error":${jsonString(t.message ?: "Backup failed")}}""")
+        } finally {
+            runCatching { tempZip.delete() }
+        }
+    }
+
+    private suspend fun handleBackupRestoreUpload(
+        input: BufferedInputStream,
+        output: OutputStream,
+        query: String,
+        contentLength: Long,
+    ) {
+        val repo = repository
+        if (repo == null) {
+            sendJson(output, 500, """{"ok":false,"error":"Restore service unavailable"}""")
+            return
+        }
+        val rawName = parseQueryParam(query, "name").orEmpty().ifBlank { "backup.zip" }
+        val ext = rawName.substringAfterLast('.', "").lowercase(Locale.US)
+        if (ext != "zip" && ext != "json") {
+            sendJson(output, 400, """{"ok":false,"error":"Upload a .zip or .json E-Reader backup file"}""")
+            return
+        }
+        if (contentLength <= 0L) {
+            sendJson(output, 400, """{"ok":false,"error":"Empty backup file"}""")
+            return
+        }
+
+        val tempFile = File(booksDir.parentFile ?: booksDir, ".wifi_restore_${System.currentTimeMillis()}.$ext")
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                val buf = ByteArray(32 * 1024)
+                var remaining = contentLength
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val read = input.read(buf, 0, toRead)
+                    if (read == -1) break
+                    fos.write(buf, 0, read)
+                    remaining -= read
+                }
+            }
+            val res = EReaderNotesBackup.restoreBackupFile(tempFile, repo)
+            if (res.filesProcessed == 0) {
+                sendJson(output, 400, """{"ok":false,"error":"No valid E-Reader books or notes found inside backup"}""")
+                return
+            }
+            val summary = buildString {
+                val parts = mutableListOf<String>()
+                if (res.booksRestored > 0) parts.add("${res.booksRestored} book(s)")
+                if (res.notesAdded > 0) parts.add("${res.notesAdded} note(s)")
+                if (res.bookmarksAdded > 0) parts.add("${res.bookmarksAdded} bookmark(s)")
+                if (res.progressRestored > 0) parts.add("${res.progressRestored} reading spot(s)")
+                append(if (parts.isEmpty()) "Backup already up to date" else "Restored ${parts.joinToString(", ")}")
+            }
+            onBookChanged(summary)
+            sendJson(
+                output,
+                200,
+                """{"ok":true,"isBackup":true,"summary":${jsonString(summary)},"booksRestored":${res.booksRestored},"notesAdded":${res.notesAdded},"bookmarksAdded":${res.bookmarksAdded},"progressRestored":${res.progressRestored}}""",
+            )
+        } catch (t: Throwable) {
+            sendJson(output, 500, """{"ok":false,"error":${jsonString(t.message ?: "Restore failed")}}""")
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
     private fun handleBinaryUpload(
         input: BufferedInputStream,
         output: OutputStream,
@@ -149,7 +286,7 @@ class WifiBookServer(
         val ext = safeName.substringAfterLast('.', "").lowercase(Locale.US)
 
         if (BookFormat.fromExtension(ext) == null) {
-            sendJson(output, 400, """{"ok":false,"error":"Unsupported file type. Upload .epub, .pdf, .txt, or .md"}""")
+            sendJson(output, 400, """{"ok":false,"error":"Unsupported file type. Upload .epub, .pdf, .txt, .md, or backup .zip/.json"}""")
             return
         }
         if (contentLength <= 0L) {
@@ -265,6 +402,41 @@ class WifiBookServer(
         output.flush()
     }
 
+    private fun sendDownloadResponse(output: OutputStream, fileName: String, contentType: String, body: ByteArray) {
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Content-Disposition: attachment; filename=\"$fileName\"\r\n")
+            append("Content-Length: ${body.size}\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(Charsets.US_ASCII))
+        output.write(body)
+        output.flush()
+    }
+
+    private fun sendFileDownloadResponse(output: OutputStream, fileName: String, contentType: String, file: File) {
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Content-Disposition: attachment; filename=\"$fileName\"\r\n")
+            append("Content-Length: ${file.length()}\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(Charsets.US_ASCII))
+        val buf = ByteArray(32 * 1024)
+        FileInputStream(file).use { fis ->
+            while (true) {
+                val r = fis.read(buf)
+                if (r <= 0) break
+                output.write(buf, 0, r)
+            }
+        }
+        output.flush()
+    }
+
     private fun readAsciiLine(input: BufferedInputStream): String? {
         val baos = ByteArrayOutputStream()
         while (true) {
@@ -329,7 +501,7 @@ class WifiBookServer(
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width,initial-scale=1">
-              <title>Light Phone E-Reader — Wi-Fi Book Transfer</title>
+              <title>Light Phone E-Reader — Books &amp; Backup Transfer</title>
               <style>
                 * { box-sizing: border-box; }
                 body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -338,40 +510,53 @@ class WifiBookServer(
                 h1 { font-size: 24px; margin: 0 0 6px; font-weight: 600; letter-spacing: -0.02em; }
                 .sub { color: #a3a3a3; font-size: 14px; margin: 0 0 22px; }
                 .card { border: 1px solid #333; border-radius: 10px; padding: 20px; margin-bottom: 18px; background: #141414; }
-                .drop { border: 2px dashed #555; border-radius: 8px; padding: 34px 16px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
+                .drop { border: 2px dashed #555; border-radius: 8px; padding: 30px 16px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
                 .drop.over { border-color: #fff; background: #1f1f1f; }
-                .btn { background: #fff; color: #000; border: 0; border-radius: 6px; padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
+                .btn { background: #fff; color: #000; border: 0; border-radius: 6px; padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block; }
                 .btn:disabled { opacity: 0.45; cursor: default; }
-                .btn-outline { background: transparent; color: #f5f5f5; border: 1px solid #555; border-radius: 6px; padding: 6px 11px; font-size: 12px; cursor: pointer; }
+                .btn-outline { background: transparent; color: #f5f5f5; border: 1px solid #555; border-radius: 6px; padding: 8px 13px; font-size: 13px; cursor: pointer; text-decoration: none; display: inline-block; }
                 input[type=text] { width: 100%; background: #0d0d0d; color: #fff; border: 1px solid #444; border-radius: 6px; padding: 10px 12px; font-size: 14px; }
-                .row { display: flex; gap: 8px; align-items: center; }
-                #status { margin-top: 12px; font-size: 13px; color: #d4d4d4; min-height: 18px; }
+                .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+                #status, #backupStatus { margin-top: 12px; font-size: 13px; color: #d4d4d4; min-height: 18px; }
                 .book { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #262626; gap: 10px; }
                 .book:last-child { border-bottom: 0; }
                 .bname { font-size: 14px; word-break: break-word; }
                 .bmeta { font-size: 12px; color: #8c8c8c; margin-top: 2px; }
-                h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: #a3a3a3; margin: 0 0 12px; }
+                h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: #a3a3a3; margin: 0 0 10px; }
+                .hint { font-size: 13px; color: #9c9c9c; margin: 0 0 14px; line-height: 1.45; }
               </style>
             </head>
             <body>
               <div class="wrap">
                 <h1>Light Phone E-Reader</h1>
-                <p class="sub">Drop DRM-free <b>.epub</b>, <b>.pdf</b>, <b>.txt</b>, or <b>.md</b> files directly onto your phone over Wi-Fi.</p>
+                <p class="sub">Upload books, or export &amp; restore your full library + notes to carry everything over to a new E-Reader install.</p>
 
                 <div class="card">
-                  <h2>Upload From This Device</h2>
+                  <h2>Upload Books or Restore Backup</h2>
                   <div class="drop" id="drop">
-                    <p style="margin:0 0 12px;font-size:15px;">Drag &amp; drop books here</p>
-                    <button class="btn" type="button" id="pickBtn">Choose Book Files</button>
-                    <input type="file" id="fileInput" multiple accept=".epub,.pdf,.txt,.md,.markdown" style="display:none">
+                    <p style="margin:0 0 12px;font-size:15px;">Drag &amp; drop <b>.epub</b>, <b>.pdf</b>, <b>.txt</b>, <b>.md</b>, or backup <b>.zip / .json</b></p>
+                    <button class="btn" type="button" id="pickBtn">Choose Files</button>
+                    <input type="file" id="fileInput" multiple accept=".epub,.pdf,.txt,.md,.markdown,.zip,.json" style="display:none">
                   </div>
                   <div id="status"></div>
                 </div>
 
                 <div class="card">
+                  <h2>Backup &amp; Carry Over (Books + Notes)</h2>
+                  <p class="hint">Download one portable ZIP containing all your books, notes, underlines, bookmarks, reading progress, and per-book dictionaries. When you install a new or Light-official E-Reader, upload that ZIP to restore everything.</p>
+                  <div class="row">
+                    <a class="btn" href="/api/backup/full">Download Full Backup (.zip)</a>
+                    <a class="btn-outline" href="/api/backup/notes">Notes &amp; Progress Only (.zip)</a>
+                    <button class="btn-outline" type="button" id="restoreBtn">Restore Backup (.zip / .json)</button>
+                    <input type="file" id="restoreInput" accept=".zip,.json" style="display:none">
+                  </div>
+                  <div id="backupStatus"></div>
+                </div>
+
+                <div class="card">
                   <h2>Or Send a Direct Book Link</h2>
                   <div class="row">
-                    <input type="text" id="urlInput" placeholder="https://example.com/mybook.epub">
+                    <input type="text" id="urlInput" placeholder="https://example.com/mybook.epub" style="flex:1;min-width:180px;">
                     <button class="btn" type="button" id="urlBtn">Send</button>
                   </div>
                 </div>
@@ -387,6 +572,9 @@ class WifiBookServer(
                 const fileInput = document.getElementById('fileInput');
                 const pickBtn = document.getElementById('pickBtn');
                 const statusEl = document.getElementById('status');
+                const backupStatusEl = document.getElementById('backupStatus');
+                const restoreBtn = document.getElementById('restoreBtn');
+                const restoreInput = document.getElementById('restoreInput');
                 const bookList = document.getElementById('bookList');
                 const countEl = document.getElementById('count');
                 const urlInput = document.getElementById('urlInput');
@@ -399,14 +587,42 @@ class WifiBookServer(
                 drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); uploadFiles(e.dataTransfer.files); };
                 fileInput.onchange = () => { uploadFiles(fileInput.files); fileInput.value = ''; };
 
+                restoreBtn.onclick = () => restoreInput.click();
+                restoreInput.onchange = () => {
+                  if (restoreInput.files && restoreInput.files.length) {
+                    restoreBackup(restoreInput.files[0]);
+                  }
+                  restoreInput.value = '';
+                };
+
                 function fmtSize(b) {
                   if (b < 1024) return b + ' B';
                   if (b < 1024 * 1024) return (b / 1024).toFixed(0) + ' KB';
                   return (b / (1024 * 1024)).toFixed(1) + ' MB';
                 }
 
+                async function restoreBackup(file) {
+                  backupStatusEl.textContent = 'Restoring ' + file.name + '...';
+                  try {
+                    const res = await fetch('/api/backup/restore?name=' + encodeURIComponent(file.name), {
+                      method: 'POST',
+                      body: file
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data.ok) {
+                      backupStatusEl.textContent = 'Restore error: ' + (data.error || 'Failed');
+                      return;
+                    }
+                    backupStatusEl.textContent = 'Done! ' + (data.summary || 'Restored.');
+                    refreshBooks();
+                  } catch (err) {
+                    backupStatusEl.textContent = 'Connection lost while restoring backup.';
+                  }
+                }
+
                 async function uploadFiles(files) {
                   if (!files || !files.length) return;
+                  let lastBackupSummary = '';
                   for (let i = 0; i < files.length; i++) {
                     const f = files[i];
                     statusEl.textContent = 'Uploading (' + (i + 1) + '/' + files.length + '): ' + f.name + '...';
@@ -420,12 +636,17 @@ class WifiBookServer(
                         statusEl.textContent = 'Error uploading ' + f.name + ': ' + (data.error || 'Failed');
                         return;
                       }
+                      if (data.isBackup && data.summary) {
+                        lastBackupSummary = data.summary;
+                      }
                     } catch (err) {
                       statusEl.textContent = 'Connection lost while uploading ' + f.name;
                       return;
                     }
                   }
-                  statusEl.textContent = 'Done! Uploaded ' + files.length + ' book(s).';
+                  statusEl.textContent = lastBackupSummary
+                    ? 'Done! ' + lastBackupSummary
+                    : 'Done! Uploaded ' + files.length + ' file(s).';
                   refreshBooks();
                 }
 

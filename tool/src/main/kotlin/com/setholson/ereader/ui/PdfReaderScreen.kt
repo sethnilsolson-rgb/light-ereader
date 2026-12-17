@@ -77,6 +77,8 @@ import com.setholson.ereader.db.ReaderDatabase
 import com.setholson.ereader.model.BookFormat
 import com.setholson.ereader.model.ReaderFontSize
 import com.setholson.ereader.model.ReaderPageMode
+import com.setholson.ereader.model.NarrativeBounds
+import com.setholson.ereader.model.NarrativeProgressAnalyzer
 import com.setholson.ereader.model.ReaderProgressMode
 import com.setholson.ereader.model.TextBlock
 import com.setholson.ereader.model.WordAnchor
@@ -191,6 +193,12 @@ class PdfReaderViewModel(
     private val _progressMode = MutableStateFlow(ReaderProgressMode.BOOK)
     val progressMode: StateFlow<ReaderProgressMode> = _progressMode.asStateFlow()
 
+    private val _excludeBackMatter = MutableStateFlow(true)
+    val excludeBackMatter: StateFlow<Boolean> = _excludeBackMatter.asStateFlow()
+
+    private val _bookPrimaryDictId = MutableStateFlow<String?>(null)
+    val bookPrimaryDictId: StateFlow<String?> = _bookPrimaryDictId.asStateFlow()
+
     // Book / Text reading mode state
     private val _isTextMode = MutableStateFlow(false)
     val isTextMode: StateFlow<Boolean> = _isTextMode.asStateFlow()
@@ -296,6 +304,8 @@ class PdfReaderViewModel(
         super.onScreenShow(screen)
         viewModelScope.launch {
             _progressMode.value = repository.getProgressModeSync()
+            _excludeBackMatter.value = repository.getExcludeBackMatterSync()
+            _bookPrimaryDictId.value = repository.getBookPrimaryDictIdSync(bookId)
             _fontSize.value = repository.getFontSizeSync()
             _pageMode.value = repository.getPageModeSync()
             _lookupEnabled.value = repository.isAnyDictionaryReadySync()
@@ -777,14 +787,23 @@ class PdfReaderViewModel(
     }
 
     fun toggleProgressVisibility() {
-        val next = if (_progressMode.value == ReaderProgressMode.HIDDEN) {
-            ReaderProgressMode.BOOK
-        } else {
-            ReaderProgressMode.HIDDEN
+        val next = when (_progressMode.value) {
+            ReaderProgressMode.BOOK -> ReaderProgressMode.TIME_LEFT
+            ReaderProgressMode.TIME_LEFT -> ReaderProgressMode.PAGES_LEFT
+            ReaderProgressMode.PAGES_LEFT -> ReaderProgressMode.HIDDEN
+            ReaderProgressMode.CHAPTER -> ReaderProgressMode.BOOK
+            ReaderProgressMode.HIDDEN -> ReaderProgressMode.BOOK
         }
         _progressMode.value = next
         viewModelScope.launch {
             repository.setProgressMode(next)
+        }
+    }
+
+    fun setBookPrimaryDictionary(dictId: String?) {
+        _bookPrimaryDictId.value = dictId
+        viewModelScope.launch {
+            repository.setBookPrimaryDictId(bookId, dictId)
         }
     }
 
@@ -849,7 +868,7 @@ class PdfReaderViewModel(
             lookupJob = viewModelScope.launch {
                 _isLookingUp.value = true
                 _lookupResult.value = null
-                val res = repository.lookupWord(fullParagraphText, charIndexInParagraph)
+                val res = repository.lookupWord(fullParagraphText, charIndexInParagraph, bookId = bookId)
                 _isLookingUp.value = false
                 _lookupResult.value = res
             }
@@ -1150,6 +1169,8 @@ class PdfReaderScreen(
         val invertColors by viewModel.invertColors.collectAsState()
         val rotationDegrees by viewModel.rotationDegrees.collectAsState()
         val progressMode by viewModel.progressMode.collectAsState()
+        val excludeBackMatter by viewModel.excludeBackMatter.collectAsState()
+        val bookPrimaryDictId by viewModel.bookPrimaryDictId.collectAsState()
 
         val isTextMode by viewModel.isTextMode.collectAsState()
         val isExtractingText by viewModel.isExtractingText.collectAsState()
@@ -1204,11 +1225,22 @@ class PdfReaderScreen(
         val headingStyle = scaledReaderStyle(LightTextVariant.Subheading)
         val horizontalPadDp = 1.5f.gridUnitsAsDp()
         val horizontalPadPx = with(density) { horizontalPadDp.roundToPx() }
-        val verticalPagePadPx = with(density) { (if (isFullScreen) 24.dp else 12.dp).roundToPx() }
+        val verticalPagePadPx = with(density) { (if (isFullScreen) 28.dp else 18.dp).roundToPx() }
         var textViewportSize by remember { mutableStateOf(IntSize.Zero) }
 
+        val narrativeBounds = remember(pageCount, extractedBook) {
+            NarrativeProgressAnalyzer.analyzePdfBook(pageCount, extractedBook)
+        }
+
         val textBlocks = remember(textPage) {
-            textPage?.blocks?.map { TextBlock(text = it.text, isHeading = it.isHeading, isQuote = false) }.orEmpty()
+            textPage?.blocks?.map {
+                TextBlock(
+                    text = it.text,
+                    isHeading = it.isHeading,
+                    isQuote = false,
+                    boldRanges = it.boldRanges,
+                )
+            }.orEmpty()
         }
 
         val pagedPages = remember(
@@ -2367,6 +2399,7 @@ class PdfReaderScreen(
                                                     text = slice.text,
                                                     paragraphIndex = slice.sourceIndex,
                                                     sliceOffsetInParagraph = slice.charOffsetInBlock,
+                                                    boldRanges = slice.boldRanges,
                                                     savedAnchors = savedNoteAnchors,
                                                     selectedAnchors = selectedWordAnchors,
                                                     isSelectingWords = isSelectingNoteWords,
@@ -2439,6 +2472,7 @@ class PdfReaderScreen(
                                                     text = block.text,
                                                     paragraphIndex = idx,
                                                     sliceOffsetInParagraph = 0,
+                                                    boldRanges = block.boldRanges,
                                                     savedAnchors = savedNoteAnchors,
                                                     selectedAnchors = selectedWordAnchors,
                                                     isSelectingWords = isSelectingNoteWords,
@@ -2478,7 +2512,7 @@ class PdfReaderScreen(
                                             }
                                         }
 
-                                        Spacer(modifier = Modifier.height(20.dp))
+                                        Spacer(modifier = Modifier.height(44.dp))
                                     }
                                 }
                             }
@@ -2715,6 +2749,8 @@ class PdfReaderScreen(
                                     safeSubPageIndex = safeSubPageIndex,
                                     pagedPagesSize = pagedPages.size,
                                     progressMode = progressMode,
+                                    excludeBackMatter = excludeBackMatter,
+                                    narrativeBounds = narrativeBounds,
                                     readPermille = { readActiveTextPermille() },
                                     onToggleVisibility = { viewModel.toggleProgressVisibility() },
                                 )
@@ -2740,21 +2776,29 @@ class PdfReaderScreen(
 
                 // Floating 1-Tap Full-Screen Quick HUD (zero layout reflow)
                 if (hideChrome && showFullScreenHud && !isOverlayOpen) {
-                    val activePermille = readActiveTextPermille()
-                    val pct = if (pageCount > 0) {
-                        if (isTextMode) {
-                            (((pageIndex.toFloat() + (activePermille / 1000f)) / pageCount) * 100f)
-                                .roundToInt().coerceIn(0, 100)
-                        } else {
-                            (((pageIndex + 1).toFloat() / pageCount) * 100f).toInt().coerceIn(1, 100)
-                        }
+                    val activePermille = if (isTextMode) readActiveTextPermille() else 1000
+                    val navStats = NarrativeProgressAnalyzer.computeProgress(
+                        bounds = narrativeBounds,
+                        currentUnitIndex = pageIndex,
+                        unitScrollPermille = activePermille,
+                        excludeBackMatter = excludeBackMatter,
+                        isPdfFixedPages = true,
+                    )
+                    val activeTotal = if (excludeBackMatter && narrativeBounds.narrativeCount > 0) {
+                        narrativeBounds.narrativeCount
                     } else {
-                        0
+                        pageCount
                     }
+                    val hudMode = if (progressMode == ReaderProgressMode.HIDDEN) ReaderProgressMode.BOOK else progressMode
+                    val statLabel = NarrativeProgressAnalyzer.formatCompactLabel(
+                        mode = hudMode,
+                        stats = navStats,
+                        chapterPercent = (activePermille / 10).coerceIn(0, 100),
+                    ) ?: "${navStats.percent}%"
                     val progressSummary = if (isTextMode && pageMode == ReaderPageMode.PAGED && pagedPages.isNotEmpty()) {
-                        "P. ${pageIndex + 1}/$pageCount (${safeSubPageIndex + 1}/${pagedPages.size}) • $pct%"
+                        "P. ${pageIndex + 1}/$activeTotal (${safeSubPageIndex + 1}/${pagedPages.size}) • $statLabel"
                     } else {
-                        "Page ${pageIndex + 1}/$pageCount • $pct%"
+                        "Page ${pageIndex + 1}/$activeTotal • $statLabel"
                     }
                     val hudActions = buildList {
                         if (isTextMode) {
@@ -2869,6 +2913,8 @@ class PdfReaderScreen(
                             lookupEnabled = lookupEnabled,
                             isLookingUp = isLookingUp,
                             result = lookupResult,
+                            bookPrimaryDictId = bookPrimaryDictId,
+                            onSetBookPrimaryDict = { dictId -> viewModel.setBookPrimaryDictionary(dictId) },
                             onAddNote = { viewModel.startNoteWordSelection() },
                             onEditNote = { note -> viewModel.openExistingNoteEditor(note) },
                             onDismiss = { viewModel.dismissLookup() },
@@ -2929,6 +2975,8 @@ private fun PdfFooterProgressText(
     safeSubPageIndex: Int,
     pagedPagesSize: Int,
     progressMode: ReaderProgressMode,
+    excludeBackMatter: Boolean,
+    narrativeBounds: NarrativeBounds,
     readPermille: () -> Int,
     onToggleVisibility: () -> Unit,
 ) {
@@ -2940,28 +2988,32 @@ private fun PdfFooterProgressText(
         safeSubPageIndex,
         pagedPagesSize,
         progressMode,
+        excludeBackMatter,
+        narrativeBounds,
     ) {
         derivedStateOf {
+            val activePermille = if (isTextMode) readPermille() else 1000
+            val stats = NarrativeProgressAnalyzer.computeProgress(
+                bounds = narrativeBounds,
+                currentUnitIndex = pageIndex,
+                unitScrollPermille = activePermille,
+                excludeBackMatter = excludeBackMatter,
+                isPdfFixedPages = true,
+            )
+            val effectiveMode = if (progressMode == ReaderProgressMode.CHAPTER) ReaderProgressMode.BOOK else progressMode
+            val compact = NarrativeProgressAnalyzer.formatCompactLabel(
+                mode = effectiveMode,
+                stats = stats,
+                chapterPercent = (activePermille / 10).coerceIn(0, 100),
+            )
             if (isTextPaged) {
-                val pct = if (pageCount > 0) {
-                    (((pageIndex.toFloat() + (readPermille() / 1000f)) / pageCount) * 100f)
-                        .roundToInt().coerceIn(0, 100)
-                } else {
-                    0
-                }
-                if (progressMode == ReaderProgressMode.HIDDEN) {
+                if (compact == null) {
                     "${safeSubPageIndex + 1}/$pagedPagesSize"
                 } else {
-                    "${safeSubPageIndex + 1}/$pagedPagesSize • $pct%"
+                    "${safeSubPageIndex + 1}/$pagedPagesSize • $compact"
                 }
             } else {
-                val pct = if (isTextMode) {
-                    (((pageIndex.toFloat() + (readPermille() / 1000f)) / pageCount) * 100f)
-                        .roundToInt().coerceIn(0, 100)
-                } else {
-                    (((pageIndex + 1).toFloat() / pageCount) * 100f).toInt().coerceIn(1, 100)
-                }
-                if (progressMode == ReaderProgressMode.HIDDEN) "•••" else "$pct%"
+                compact ?: "•••"
             }
         }
     }
