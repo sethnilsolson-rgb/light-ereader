@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
+import com.setholson.ereader.data.EReaderBackupMirrorStatus
+import com.setholson.ereader.data.EReaderNotesBackup
 import com.setholson.ereader.data.ReaderEntryPoint
 import com.setholson.ereader.data.ReaderRepository
 import com.setholson.ereader.data.TextBookParser
@@ -56,6 +58,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class SettingsViewModel(
@@ -113,6 +117,15 @@ class SettingsViewModel(
     private val _bookDictOverrides = MutableStateFlow<Map<String, String>>(emptyMap())
     val bookDictOverrides: StateFlow<Map<String, String>> = _bookDictOverrides.asStateFlow()
 
+    private val _backupStatus = MutableStateFlow(EReaderBackupMirrorStatus())
+    val backupStatus: StateFlow<EReaderBackupMirrorStatus> = _backupStatus.asStateFlow()
+
+    private val _backupSyncing = MutableStateFlow(false)
+    val backupSyncing: StateFlow<Boolean> = _backupSyncing.asStateFlow()
+
+    private val _backupStatusMessage = MutableStateFlow<String?>(null)
+    val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
+
     private var settingsJob: Job? = null
     private var wheelJob: Job? = null
     private var wheelInvertJob: Job? = null
@@ -122,6 +135,7 @@ class SettingsViewModel(
 
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
+        refreshBackupStatus()
 
         settingsJob?.cancel()
         settingsJob = viewModelScope.launch {
@@ -178,6 +192,7 @@ class SettingsViewModel(
                 ReaderEntryPoint.libraryRefreshSignal,
             ) { progress, _ -> progress }.collect { progress ->
                 _userBooks.value = repository.scanLibrary(progress).filter { !it.isBuiltIn }
+                _backupStatus.value = EReaderNotesBackup.getMirrorStatus(repository)
             }
         }
 
@@ -315,6 +330,35 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.deleteBook(book.id)
             _userBooks.value = _userBooks.value.filterNot { it.id == book.id }
+            refreshBackupStatus()
+        }
+    }
+
+    fun refreshBackupStatus() {
+        viewModelScope.launch {
+            _backupStatus.value = EReaderNotesBackup.getMirrorStatus(repository)
+        }
+    }
+
+    fun syncDashboardBackupNow() {
+        if (_backupSyncing.value) return
+        viewModelScope.launch {
+            _backupSyncing.value = true
+            try {
+                val res = EReaderNotesBackup.syncWithDashboard(repository)
+                if (res.booksRestored > 0) {
+                    ReaderEntryPoint.notifyLibraryChanged()
+                }
+                val status = EReaderNotesBackup.getMirrorStatus(repository)
+                _backupStatus.value = status
+                _backupStatusMessage.value = if (res.hasChanges) {
+                    res.summaryText()
+                } else {
+                    "Synced for Light Dashboard (${status.countsSummary()})"
+                }
+            } finally {
+                _backupSyncing.value = false
+            }
         }
     }
 }
@@ -391,6 +435,9 @@ class SettingsScreen(
         val errorText by viewModel.errorText.collectAsState()
         val userBooks by viewModel.userBooks.collectAsState()
         val bookDictOverrides by viewModel.bookDictOverrides.collectAsState()
+        val backupStatus by viewModel.backupStatus.collectAsState()
+        val backupSyncing by viewModel.backupSyncing.collectAsState()
+        val backupStatusMessage by viewModel.backupStatusMessage.collectAsState()
 
         val isDark = themeColors == LightThemeColors.Dark
 
@@ -978,17 +1025,83 @@ class SettingsScreen(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // 3. ADDING BOOKS & WI-FI BACKUP
+                        // 3. LIGHT PHONE DASHBOARD & CLOUD BACKUP
                         LightText(
                             text = "BOOKS, BACKUP & RESTORE",
                             variant = LightTextVariant.Detail,
                             lighten = true,
                             modifier = Modifier.padding(bottom = 6.dp),
                         )
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(end = rightPad, bottom = 10.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(
+                                        alpha = if (backupStatus.hasPendingImport) 0.9f else 0.4f
+                                    ),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    LightText(
+                                        text = "Light Phone Dashboard",
+                                        variant = LightTextVariant.Subheading,
+                                    )
+                                    val syncedLine = buildString {
+                                        append(backupStatus.countsSummary())
+                                        if (backupStatus.hasPendingImport) {
+                                            append(" · Import ready")
+                                        } else {
+                                            backupStatus.lastSyncedEpochMs?.let { ts ->
+                                                val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.US)
+                                                append(" · Synced ${fmt.format(Date(ts))}")
+                                            }
+                                        }
+                                    }
+                                    LightText(
+                                        text = syncedLine,
+                                        variant = LightTextVariant.Detail,
+                                        modifier = Modifier.padding(top = 3.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                SettingsPill(
+                                    label = when {
+                                        backupSyncing -> "Syncing…"
+                                        backupStatus.hasPendingImport -> "Import"
+                                        else -> "Sync Now"
+                                    },
+                                    highlighted = backupStatus.hasPendingImport,
+                                    onClick = { viewModel.syncDashboardBackupNow() },
+                                )
+                            }
+                            LightText(
+                                text = "Open Light Phone Dashboard (Tool Manager → E-Reader) to upload books, export a Full Backup or Notes ZIP, or drop a backup into Restore / Import. Books & notes are also included in LightOS Cloud Backups.",
+                                variant = LightTextVariant.Detail,
+                                lighten = true,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            backupStatusMessage?.let { msg ->
+                                LightText(
+                                    text = "• $msg",
+                                    variant = LightTextVariant.Detail,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
+                        }
+
+                        // 3b. LOCAL WI-FI BOOK UPLOAD (OPTIONAL)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 18.dp)
                                 .border(
                                     width = 1.dp,
                                     color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
@@ -1004,11 +1117,11 @@ class SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 LightText(
-                                    text = "Wi-Fi Transfer & Full Backup ZIP",
+                                    text = "Wi-Fi Book Upload",
                                     variant = LightTextVariant.Subheading,
                                 )
                                 LightText(
-                                    text = "Upload books, export a Full Backup ZIP (books, notes, bookmarks, progress & per-book dictionaries), or restore a backup from any browser.",
+                                    text = "Send EPUB, PDF, TXT, or MD books directly from any browser on your local Wi-Fi.",
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
                                     modifier = Modifier.padding(top = 2.dp),
@@ -1020,30 +1133,6 @@ class SettingsScreen(
                                     AddBooksScreen(act, initialTab = AddBooksTab.WIFI)
                                 })
                             }
-                        }
-
-                        // 3b. USB DASHBOARD & CLOUD BACKUP
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = rightPad, bottom = 18.dp)
-                                .border(
-                                    width = 1.dp,
-                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
-                                    shape = RoundedCornerShape(4.dp),
-                                )
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            LightText(
-                                text = "USB Dashboard & LightOS Cloud Backup",
-                                variant = LightTextVariant.Subheading,
-                            )
-                            LightText(
-                                text = "Plug into your computer & open dashboard.thelightphone.com to drag books into 'Books', export a 1-click Notes & Bookmarks ZIP, or drop a backup file into 'Import'. Books and notes are also included in LightOS Cloud Backups.",
-                                variant = LightTextVariant.Detail,
-                                lighten = true,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
                         }
 
                         // 4. QUICK GUIDE

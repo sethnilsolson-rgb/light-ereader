@@ -142,8 +142,7 @@ class LibraryViewModel(
         super.onScreenShow(screen)
 
         viewModelScope.launch {
-            EReaderNotesBackup.processUsbImportFolder(repository)
-            EReaderNotesBackup.syncSharedBackupMirror(repository)
+            EReaderNotesBackup.syncWithDashboard(repository)
         }
 
         bookmarkJob?.cancel()

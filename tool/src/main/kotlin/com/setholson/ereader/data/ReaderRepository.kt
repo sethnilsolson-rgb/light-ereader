@@ -761,23 +761,37 @@ class ReaderRepository(
         database.progressDao().getAllProgressSync()
     }
 
+    suspend fun hasSavedSettingsSync(): Boolean = withContext(Dispatchers.IO) {
+        database.settingDao().getAllSettingsSync().isNotEmpty()
+    }
+
     suspend fun getPortableSettingsSync(): Map<String, String> = withContext(Dispatchers.IO) {
         database.settingDao().getAllSettingsSync()
-            .filter { row ->
-                row.key == KEY_FONT_SIZE ||
-                    row.key == KEY_PAGE_MODE ||
-                    row.key == KEY_PROGRESS_MODE ||
-                    row.key == KEY_EXCLUDE_BACK_MATTER ||
-                    row.key == KEY_BOOKMARK_ON_LEFT ||
-                    row.key == KEY_PRIMARY_DICT ||
-                    row.key.startsWith(KEY_BOOK_PRIMARY_DICT_PREFIX) ||
-                    row.key.startsWith(KEY_PDF_TEXT_MODE_PREFIX) ||
-                    row.key.startsWith(KEY_PDF_EXTRACT_MODE_PREFIX)
-            }
+            .filter { row -> isPortableSettingKey(row.key) }
             .associate { it.key to it.value }
     }
 
-    suspend fun importNotesBackup(dto: EReaderNotesBackupDto): EReaderBackupImportResult =
+    private fun isPortableSettingKey(key: String): Boolean =
+        key == KEY_FONT_SIZE ||
+            key == KEY_PAGE_MODE ||
+            key == KEY_PROGRESS_MODE ||
+            key == KEY_EXCLUDE_BACK_MATTER ||
+            key == KEY_PDF_DARK_INVERT ||
+            key == KEY_WHEEL_CONTROLS_ENABLED ||
+            key == KEY_WHEEL_SENSITIVITY ||
+            key == KEY_WHEEL_SPIN_ACCELERATION ||
+            key == KEY_WHEEL_INVERTED ||
+            key == KEY_BOOKMARK_ON_LEFT ||
+            key == KEY_PRIMARY_DICT ||
+            key == KEY_ONLINE_DICT_ENABLED ||
+            key.startsWith(KEY_BOOK_PRIMARY_DICT_PREFIX) ||
+            key.startsWith(KEY_PDF_TEXT_MODE_PREFIX) ||
+            key.startsWith(KEY_PDF_EXTRACT_MODE_PREFIX)
+
+    suspend fun importNotesBackup(
+        dto: EReaderNotesBackupDto,
+        includeSettings: Boolean = true,
+    ): EReaderBackupImportResult =
         withContext(Dispatchers.IO) {
             val existingBookmarks = database.bookmarkDao().getAllBookmarksSync()
             val bookmarkKeys = existingBookmarks.map { "${it.bookId}|${it.positionIndex}|${it.scrollPermille}" }.toMutableSet()
@@ -852,15 +866,9 @@ class ReaderRepository(
                 }
             }
 
-            if (dto.settings.isNotEmpty()) {
+            if (includeSettings && dto.settings.isNotEmpty()) {
                 for ((k, v) in dto.settings) {
-                    if (k.startsWith(KEY_BOOK_PRIMARY_DICT_PREFIX) ||
-                        k.startsWith(KEY_PDF_TEXT_MODE_PREFIX) ||
-                        k.startsWith(KEY_PDF_EXTRACT_MODE_PREFIX) ||
-                        k == KEY_EXCLUDE_BACK_MATTER ||
-                        k == KEY_PROGRESS_MODE ||
-                        k == KEY_BOOKMARK_ON_LEFT
-                    ) {
+                    if (isPortableSettingKey(k)) {
                         database.settingDao().putSetting(ReaderSettingEntity(k, v))
                     }
                 }

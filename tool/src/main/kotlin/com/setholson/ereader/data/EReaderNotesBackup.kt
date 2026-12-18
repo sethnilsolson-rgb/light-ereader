@@ -18,6 +18,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,17 +76,58 @@ data class EReaderNotesBackupDto(
     val settings: Map<String, String> = emptyMap(),
 )
 
+data class EReaderBackupMirrorStatus(
+    val bookCount: Int = 0,
+    val noteCount: Int = 0,
+    val bookmarkCount: Int = 0,
+    val lastSyncedEpochMs: Long? = null,
+    val hasPendingImport: Boolean = false,
+) {
+    fun countsSummary(): String {
+        val parts = mutableListOf<String>()
+        if (bookCount > 0) parts += "$bookCount book${if (bookCount == 1) "" else "s"}"
+        if (noteCount > 0) parts += "$noteCount note${if (noteCount == 1) "" else "s"}"
+        if (bookmarkCount > 0) parts += "$bookmarkCount bookmark${if (bookmarkCount == 1) "" else "s"}"
+        return if (parts.isEmpty()) "No books or notes yet" else parts.joinToString(" · ")
+    }
+}
+
 data class EReaderBackupImportResult(
     val bookmarksAdded: Int = 0,
     val notesAdded: Int = 0,
     val booksRestored: Int = 0,
     val progressRestored: Int = 0,
     val filesProcessed: Int = 0,
-)
+) {
+    val hasChanges: Boolean
+        get() = bookmarksAdded > 0 || notesAdded > 0 || booksRestored > 0 || progressRestored > 0
+
+    operator fun plus(other: EReaderBackupImportResult): EReaderBackupImportResult =
+        EReaderBackupImportResult(
+            bookmarksAdded = bookmarksAdded + other.bookmarksAdded,
+            notesAdded = notesAdded + other.notesAdded,
+            booksRestored = booksRestored + other.booksRestored,
+            progressRestored = progressRestored + other.progressRestored,
+            filesProcessed = filesProcessed + other.filesProcessed,
+        )
+
+    fun summaryText(): String {
+        val parts = mutableListOf<String>()
+        if (booksRestored > 0) parts += "$booksRestored book${if (booksRestored == 1) "" else "s"}"
+        if (notesAdded > 0) parts += "$notesAdded note${if (notesAdded == 1) "" else "s"}"
+        if (bookmarksAdded > 0) parts += "$bookmarksAdded bookmark${if (bookmarksAdded == 1) "" else "s"}"
+        if (progressRestored > 0) parts += "$progressRestored progress"
+        return if (parts.isEmpty()) {
+            "Backup checked — already up to date"
+        } else {
+            "Restored " + parts.joinToString(", ")
+        }
+    }
+}
 
 /**
  * Handles portable JSON + Markdown + Full Library ZIP export, deduplicated restore,
- * and LightOS USB Dashboard / Cloud Backup mirroring (`files/shared/notes_backup/` and
+ * and Light Phone Dashboard / LightOS Cloud Backup mirroring (`files/shared/notes_backup/` and
  * `files/shared/import/`) so books, notes, underlines, bookmarks, reading progress, and
  * per-book dictionary preferences carry over cleanly across E-Reader builds or devices.
  */
@@ -94,6 +136,7 @@ object EReaderNotesBackup {
     const val BACKUP_JSON_NAME = "ereader_notes_backup.json"
     const val BACKUP_MD_NAME = "EReader_Notes_and_Bookmarks.md"
     const val BACKUP_BOOKS_PREFIX = "books/"
+    internal const val MIRROR_META_NAME = "ereader_backup_mirror.meta"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -112,6 +155,31 @@ object EReaderNotesBackup {
 
     fun importDir(filesDir: File): File =
         File(sharedRoot(filesDir), ReaderEntryPoint.IMPORT_RELATIVE_DIR).apply { if (!exists()) mkdirs() }
+
+    fun mirrorMetaFile(filesDir: File): File = File(filesDir, MIRROR_META_NAME)
+
+    internal fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    fun hasExternalMirrorUpdate(filesDir: File): Boolean {
+        val mirrorJson = File(notesBackupDir(filesDir), BACKUP_JSON_NAME)
+        if (!mirrorJson.isFile || mirrorJson.length() == 0L) return false
+        val expectedHash = runCatching {
+            mirrorMetaFile(filesDir).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim()
+        }.getOrNull()
+        val actualHash = runCatching { sha256Hex(mirrorJson.readBytes()) }.getOrNull() ?: return false
+        return expectedHash == null || expectedHash != actualHash
+    }
+
+    fun cleanOldExportZips(filesDir: File, exportSubdir: String) {
+        val dir = File(sharedRoot(filesDir), exportSubdir)
+        if (!dir.isDirectory) return
+        dir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".zip", ignoreCase = true) }
+            ?.forEach { runCatching { it.delete() } }
+    }
 
     fun encodeBackupJson(
         bookmarks: List<BookBookmarkEntity>,
@@ -226,6 +294,23 @@ object EReaderNotesBackup {
         }
     }
 
+    private fun buildReadmeText(
+        bookCount: Int?,
+        notesCount: Int,
+        bookmarksCount: Int,
+    ): String = buildString {
+        appendLine("E-Reader — Portable Backup (v2)")
+        appendLine("===============================")
+        if (bookCount != null) appendLine("Books:      $bookCount")
+        appendLine("Notes:      $notesCount")
+        appendLine("Bookmarks:  $bookmarksCount")
+        appendLine()
+        appendLine("To restore on any Light Phone via the Light Phone Dashboard:")
+        appendLine("  1. Open Light Phone Dashboard (Tool Manager) and select E-Reader.")
+        appendLine("  2. Open \"Restore / Import Backup\" and upload this .zip (or $BACKUP_JSON_NAME).")
+        appendLine("  3. Open E-Reader (or tap \"Sync Now\" in Settings -> Books, Backup & Restore).")
+    }
+
     fun exportNotesZipBytes(
         bookmarks: List<BookBookmarkEntity>,
         notes: List<BookNoteEntity>,
@@ -235,6 +320,10 @@ object EReaderNotesBackup {
     ): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("README.txt"))
+            zos.write(buildReadmeText(null, notes.size, bookmarks.size).toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
             zos.putNextEntry(ZipEntry(BACKUP_JSON_NAME))
             zos.write(encodeBackupJson(bookmarks, notes, exportedAtEpochMs, progress, settings).toByteArray(Charsets.UTF_8))
             zos.closeEntry()
@@ -248,6 +337,7 @@ object EReaderNotesBackup {
 
     /**
      * Streams a complete portable E-Reader backup ZIP containing:
+     * - `README.txt` (Light Phone Dashboard restore instructions)
      * - `ereader_notes_backup.json` (notes, underlines, bookmarks, progress, per-book settings)
      * - `EReader_Notes_and_Bookmarks.md` (human-readable notes & bookmarks)
      * - `books/<file>` for every user book in [booksDir]
@@ -261,8 +351,19 @@ object EReaderNotesBackup {
         settings: Map<String, String> = emptyMap(),
         exportedAtEpochMs: Long = System.currentTimeMillis(),
     ): Int {
+        val bookFiles = if (booksDir.isDirectory) {
+            booksDir.walkTopDown()
+                .filter { it.isFile && !it.name.startsWith(".") && BookFormat.fromExtension(it.extension) != null }
+                .toList()
+        } else {
+            emptyList()
+        }
         var bookCount = 0
         ZipOutputStream(output).use { zos ->
+            zos.putNextEntry(ZipEntry("README.txt"))
+            zos.write(buildReadmeText(bookFiles.size, notes.size, bookmarks.size).toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
             zos.putNextEntry(ZipEntry(BACKUP_JSON_NAME))
             zos.write(encodeBackupJson(bookmarks, notes, exportedAtEpochMs, progress, settings).toByteArray(Charsets.UTF_8))
             zos.closeEntry()
@@ -271,26 +372,24 @@ object EReaderNotesBackup {
             zos.write(formatNotesMarkdown(bookmarks, notes, exportedAtEpochMs).toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            if (booksDir.isDirectory) {
+            if (bookFiles.isNotEmpty()) {
                 val rootCanonical = booksDir.canonicalFile
                 val buf = ByteArray(32 * 1024)
-                booksDir.walkTopDown()
-                    .filter { it.isFile && !it.name.startsWith(".") && BookFormat.fromExtension(it.extension) != null }
-                    .forEach { file ->
-                        val rel = file.canonicalFile.relativeTo(rootCanonical).path.replace('\\', '/')
-                        if (rel.isNotBlank() && !rel.startsWith("..")) {
-                            zos.putNextEntry(ZipEntry("$BACKUP_BOOKS_PREFIX$rel"))
-                            FileInputStream(file).use { fis ->
-                                while (true) {
-                                    val r = fis.read(buf)
-                                    if (r <= 0) break
-                                    zos.write(buf, 0, r)
-                                }
+                bookFiles.forEach { file ->
+                    val rel = file.canonicalFile.relativeTo(rootCanonical).path.replace('\\', '/')
+                    if (rel.isNotBlank() && !rel.startsWith("..")) {
+                        zos.putNextEntry(ZipEntry("$BACKUP_BOOKS_PREFIX$rel"))
+                        FileInputStream(file).use { fis ->
+                            while (true) {
+                                val r = fis.read(buf)
+                                if (r <= 0) break
+                                zos.write(buf, 0, r)
                             }
-                            zos.closeEntry()
-                            bookCount++
                         }
+                        zos.closeEntry()
+                        bookCount++
                     }
+                }
             }
         }
         return bookCount
@@ -392,12 +491,13 @@ object EReaderNotesBackup {
                     }
                 }
 
-                val noteRes = parsedDto?.let { repository.importNotesBackup(it) } ?: EReaderBackupImportResult()
+                val noteRes = parsedDto?.let { repository.importNotesBackup(it, includeSettings = true) }
+                    ?: EReaderBackupImportResult()
                 if (booksRestored > 0) {
                     ReaderEntryPoint.notifyLibraryChanged()
                 }
                 if (parsedDto != null || booksRestored > 0) {
-                    syncSharedBackupMirror(repository)
+                    writeMirrorFilesInternal(repository)
                 }
                 EReaderBackupImportResult(
                     bookmarksAdded = noteRes.bookmarksAdded,
@@ -411,7 +511,31 @@ object EReaderNotesBackup {
         }
     }
 
+    suspend fun restoreFromNotesBackupMirrorIfNeeded(
+        repository: ReaderRepository,
+    ): EReaderBackupImportResult = withContext(Dispatchers.IO) {
+        val filesDir = repository.filesDirOrNull() ?: return@withContext EReaderBackupImportResult()
+        importMutex.withLock {
+            if (!hasExternalMirrorUpdate(filesDir)) return@withLock EReaderBackupImportResult()
+            val mirrorJson = File(notesBackupDir(filesDir), BACKUP_JSON_NAME)
+            val raw = runCatching { mirrorJson.readText(Charsets.UTF_8) }.getOrNull()
+                ?: return@withLock EReaderBackupImportResult()
+            val dto = decodeBackupJson(raw) ?: return@withLock EReaderBackupImportResult()
+            val hasMetaBaseline = mirrorMetaFile(filesDir).isFile
+            val shouldApplySettings = hasMetaBaseline || !repository.hasSavedSettingsSync()
+            repository.importNotesBackup(dto, includeSettings = shouldApplySettings)
+        }
+    }
+
     suspend fun syncSharedBackupMirror(repository: ReaderRepository) = withContext(Dispatchers.IO) {
+        val filesDir = repository.filesDirOrNull() ?: return@withContext
+        if (hasExternalMirrorUpdate(filesDir)) {
+            restoreFromNotesBackupMirrorIfNeeded(repository)
+        }
+        writeMirrorFilesInternal(repository)
+    }
+
+    private suspend fun writeMirrorFilesInternal(repository: ReaderRepository) {
         mirrorMutex.withLock {
             runCatching {
                 val filesDir = repository.filesDirOrNull() ?: return@withLock
@@ -421,13 +545,16 @@ object EReaderNotesBackup {
                 val settings = repository.getPortableSettingsSync()
                 val dir = notesBackupDir(filesDir)
                 val now = System.currentTimeMillis()
-                File(dir, BACKUP_JSON_NAME).writeText(
-                    encodeBackupJson(bookmarks, notes, now, progress, settings),
-                    Charsets.UTF_8,
+                val jsonBytes = encodeBackupJson(bookmarks, notes, now, progress, settings)
+                    .toByteArray(Charsets.UTF_8)
+                writeAtomically(File(dir, BACKUP_JSON_NAME), jsonBytes)
+                writeAtomically(
+                    File(dir, BACKUP_MD_NAME),
+                    formatNotesMarkdown(bookmarks, notes, now).toByteArray(Charsets.UTF_8),
                 )
-                File(dir, BACKUP_MD_NAME).writeText(
-                    formatNotesMarkdown(bookmarks, notes, now),
-                    Charsets.UTF_8,
+                writeAtomically(
+                    mirrorMetaFile(filesDir),
+                    sha256Hex(jsonBytes).toByteArray(Charsets.UTF_8),
                 )
             }
         }
@@ -438,10 +565,10 @@ object EReaderNotesBackup {
             importMutex.withLock {
                 val filesDir = repository.filesDirOrNull() ?: return@withLock EReaderBackupImportResult()
                 val dir = importDir(filesDir)
-                val candidates = dir.listFiles()
-                    ?.filter { it.isFile && !it.name.startsWith(".") }
-                    ?.sortedBy { it.lastModified() }
-                    .orEmpty()
+                val candidates = dir.walkTopDown()
+                    .filter { it.isFile && !it.name.startsWith(".") }
+                    .sortedBy { it.lastModified() }
+                    .toList()
                 if (candidates.isEmpty()) return@withLock EReaderBackupImportResult()
 
                 var totalBookmarksAdded = 0
@@ -471,4 +598,53 @@ object EReaderNotesBackup {
                 )
             }
         }
+
+    suspend fun syncWithDashboard(repository: ReaderRepository): EReaderBackupImportResult =
+        withContext(Dispatchers.IO) {
+            val mirrorRestored = restoreFromNotesBackupMirrorIfNeeded(repository)
+            val importRestored = processUsbImportFolder(repository)
+            writeMirrorFilesInternal(repository)
+            mirrorRestored + importRestored
+        }
+
+    suspend fun getMirrorStatus(repository: ReaderRepository): EReaderBackupMirrorStatus =
+        withContext(Dispatchers.IO) {
+            val filesDir = repository.filesDirOrNull()
+            val bookCount = if (repository.booksRootDir.isDirectory) {
+                repository.booksRootDir.walkTopDown()
+                    .count { it.isFile && !it.name.startsWith(".") && BookFormat.fromExtension(it.extension) != null }
+            } else {
+                0
+            }
+            val noteCount = repository.getAllNotesSync().size
+            val bookmarkCount = repository.getAllBookmarksSync().size
+            val mirrorFile = filesDir?.let { File(notesBackupDir(it), BACKUP_JSON_NAME) }
+            val lastSynced = mirrorFile?.takeIf { it.isFile && it.length() > 0L }?.lastModified()
+            val pendingImport = filesDir?.let { dir ->
+                val hasDropFiles = importDir(dir).walkTopDown()
+                    .any { it.isFile && !it.name.startsWith(".") }
+                hasDropFiles || hasExternalMirrorUpdate(dir)
+            } ?: false
+            EReaderBackupMirrorStatus(
+                bookCount = bookCount,
+                noteCount = noteCount,
+                bookmarkCount = bookmarkCount,
+                lastSyncedEpochMs = lastSynced,
+                hasPendingImport = pendingImport,
+            )
+        }
+
+    private fun writeAtomically(dest: File, bytes: ByteArray) {
+        dest.parentFile?.mkdirs()
+        val tmp = File(dest.parentFile, ".${dest.name}.tmp")
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
 }

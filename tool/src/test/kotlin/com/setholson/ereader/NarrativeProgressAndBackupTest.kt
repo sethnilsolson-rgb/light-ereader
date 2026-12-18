@@ -3,7 +3,15 @@ package com.setholson.ereader
 import com.setholson.ereader.data.CachedPdfTextBlock
 import com.setholson.ereader.data.CachedPdfTextBook
 import com.setholson.ereader.data.CachedPdfTextPage
+import com.setholson.ereader.data.EREADER_EXPORT_FULL_JOB_KEY
+import com.setholson.ereader.data.EREADER_EXPORT_NOTES_JOB_KEY
+import com.setholson.ereader.data.EReaderBackupImportResult
+import com.setholson.ereader.data.EReaderBackupMirrorStatus
 import com.setholson.ereader.data.EReaderNotesBackup
+import com.setholson.ereader.data.ReaderEntryPoint
+import com.thelightphone.toolmanager.ClientLeafNode
+import com.thelightphone.toolmanager.FileBrowserSpec
+import com.thelightphone.toolmanager.JobSpec
 import com.setholson.ereader.db.BookBookmarkEntity
 import com.setholson.ereader.db.BookNoteEntity
 import com.setholson.ereader.db.BookProgressEntity
@@ -179,8 +187,72 @@ class NarrativeProgressAndBackupTest {
             assertEquals(1, decoded.bookmarks.size)
             assertEquals(1, decoded.progress.size)
             assertEquals("webster_1828", decoded.settings["book_primary_dict_sample.txt"])
+            assertTrue("README.txt" in entries)
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun dashboardManifestAndCloudBackupExternalMirrorDetectionWork() {
+        val manifest = ReaderEntryPoint.getToolManagerManifest()
+        assertEquals("E-Reader", manifest.title)
+        val leaves = manifest.roots.filterIsInstance<ClientLeafNode>()
+        assertEquals(5, leaves.size)
+
+        val booksLeaf = leaves.first { (it.spec as? FileBrowserSpec)?.path == ReaderEntryPoint.BOOKS_RELATIVE_DIR }
+        assertTrue(booksLeaf.canBeBackedUp)
+        val notesLeaf = leaves.first { (it.spec as? FileBrowserSpec)?.path == ReaderEntryPoint.NOTES_BACKUP_RELATIVE_DIR }
+        assertTrue(notesLeaf.canBeBackedUp)
+        val importLeaf = leaves.first { (it.spec as? FileBrowserSpec)?.path == ReaderEntryPoint.IMPORT_RELATIVE_DIR }
+        assertFalse(importLeaf.canBeBackedUp)
+        assertTrue(leaves.any { (it.spec as? JobSpec)?.path == EREADER_EXPORT_FULL_JOB_KEY })
+        assertTrue(leaves.any { (it.spec as? JobSpec)?.path == EREADER_EXPORT_NOTES_JOB_KEY })
+
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "ereader-dash-test-${System.nanoTime()}")
+        tempDir.mkdirs()
+        try {
+            assertFalse(EReaderNotesBackup.hasExternalMirrorUpdate(tempDir))
+            val mirrorFile = File(EReaderNotesBackup.notesBackupDir(tempDir), EReaderNotesBackup.BACKUP_JSON_NAME)
+            val payload = EReaderNotesBackup.encodeBackupJson(emptyList(), emptyList()).toByteArray(Charsets.UTF_8)
+            mirrorFile.writeBytes(payload)
+            assertTrue(EReaderNotesBackup.hasExternalMirrorUpdate(tempDir))
+
+            EReaderNotesBackup.mirrorMetaFile(tempDir)
+                .writeText(EReaderNotesBackup.sha256Hex(payload), Charsets.UTF_8)
+            assertFalse(EReaderNotesBackup.hasExternalMirrorUpdate(tempDir))
+
+            val updatedPayload = EReaderNotesBackup.encodeBackupJson(
+                bookmarks = listOf(
+                    BookBookmarkEntity(
+                        bookId = "book.epub",
+                        bookTitle = "Book",
+                        format = BookFormat.EPUB.name,
+                        positionIndex = 1,
+                        positionLabel = "Ch. 1",
+                        snippet = "Sample snippet",
+                    )
+                ),
+                notes = emptyList(),
+            ).toByteArray(Charsets.UTF_8)
+            mirrorFile.writeBytes(updatedPayload)
+            assertTrue(EReaderNotesBackup.hasExternalMirrorUpdate(tempDir))
+
+            val exportDir = File(EReaderNotesBackup.sharedRoot(tempDir), EREADER_EXPORT_FULL_JOB_KEY).apply { mkdirs() }
+            val oldZip = File(exportDir, "EReader-FullBackup-2026-01-01.zip").apply { writeText("old") }
+            EReaderNotesBackup.cleanOldExportZips(tempDir, EREADER_EXPORT_FULL_JOB_KEY)
+            assertFalse(oldZip.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        assertEquals(
+            "3 books · 2 notes · 1 bookmark",
+            EReaderBackupMirrorStatus(bookCount = 3, noteCount = 2, bookmarkCount = 1).countsSummary(),
+        )
+        val combined = EReaderBackupImportResult(booksRestored = 1, filesProcessed = 1) +
+            EReaderBackupImportResult(notesAdded = 2, filesProcessed = 1)
+        assertTrue(combined.hasChanges)
+        assertEquals("Restored 1 book, 2 notes", combined.summaryText())
     }
 }
