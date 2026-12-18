@@ -110,11 +110,15 @@ class SettingsViewModel(
     private val _userBooks = MutableStateFlow<List<LibraryBook>>(emptyList())
     val userBooks: StateFlow<List<LibraryBook>> = _userBooks.asStateFlow()
 
+    private val _bookDictOverrides = MutableStateFlow<Map<String, String>>(emptyMap())
+    val bookDictOverrides: StateFlow<Map<String, String>> = _bookDictOverrides.asStateFlow()
+
     private var settingsJob: Job? = null
     private var wheelJob: Job? = null
     private var wheelInvertJob: Job? = null
     private var countsJob: Job? = null
     private var booksJob: Job? = null
+    private var bookDictsJob: Job? = null
 
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
@@ -175,6 +179,11 @@ class SettingsViewModel(
             ) { progress, _ -> progress }.collect { progress ->
                 _userBooks.value = repository.scanLibrary(progress).filter { !it.isBuiltIn }
             }
+        }
+
+        bookDictsJob?.cancel()
+        bookDictsJob = viewModelScope.launch {
+            repository.bookPrimaryDictOverridesFlow.collect { _bookDictOverrides.value = it }
         }
     }
 
@@ -281,6 +290,27 @@ class SettingsViewModel(
         }
     }
 
+    fun cycleBookFavoriteDict(bookId: String) {
+        val counts = _dictCounts.value
+        val onlineOn = _onlineDictEnabled.value
+        val installed = DictionaryPack.entries.filter { pack ->
+            if (pack.isOnlineAutoCache) onlineOn else (counts[pack.id] ?: 0) > 0
+        }
+        val cycle: List<String?> = listOf(null) + installed.map { it.id }
+        if (cycle.size <= 1) return
+        val current = _bookDictOverrides.value[bookId]
+        val idx = cycle.indexOf(current)
+        val next = cycle[(idx + 1) % cycle.size]
+        _bookDictOverrides.value = if (next == null) {
+            _bookDictOverrides.value - bookId
+        } else {
+            _bookDictOverrides.value + (bookId to next)
+        }
+        viewModelScope.launch {
+            repository.setBookPrimaryDictId(bookId, next)
+        }
+    }
+
     fun deleteBook(book: LibraryBook) {
         viewModelScope.launch {
             repository.deleteBook(book.id)
@@ -360,6 +390,7 @@ class SettingsScreen(
         val dictProgress by viewModel.dictProgress.collectAsState()
         val errorText by viewModel.errorText.collectAsState()
         val userBooks by viewModel.userBooks.collectAsState()
+        val bookDictOverrides by viewModel.bookDictOverrides.collectAsState()
 
         val isDark = themeColors == LightThemeColors.Dark
 
@@ -869,11 +900,87 @@ class SettingsScreen(
                             }
                         }
 
+                        // 2b. FAVORITE DICTIONARY BY BOOK
+                        if (userBooks.isNotEmpty()) {
+                            val installedDictCount = DictionaryPack.entries.count { pack ->
+                                if (pack.isOnlineAutoCache) onlineDictEnabled else (dictCounts[pack.id] ?: 0) > 0
+                            }
+                            LightText(
+                                text = "FAVORITE DICTIONARY BY BOOK",
+                                variant = LightTextVariant.Detail,
+                                lighten = true,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                            )
+                            LightText(
+                                text = if (installedDictCount > 0) {
+                                    "Tap any book to pick its favorite dictionary (or tap ☆ Book inside a word definition while reading)."
+                                } else {
+                                    "Download or enable a dictionary above to assign per-book favorites."
+                                },
+                                variant = LightTextVariant.Detail,
+                                lighten = true,
+                                modifier = Modifier.padding(end = rightPad, bottom = 8.dp),
+                            )
+
+                            userBooks.forEach { book ->
+                                val overrideId = bookDictOverrides[book.id]
+                                val overridePack = DictionaryPack.fromId(overrideId)
+                                val pillLabel = overridePack?.shortName ?: "Default"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = rightPad, bottom = 8.dp)
+                                        .border(
+                                            width = 1.dp,
+                                            color = LightThemeTokens.colors.content.copy(
+                                                alpha = if (overridePack != null) 0.85f else 0.35f,
+                                            ),
+                                            shape = RoundedCornerShape(4.dp),
+                                        )
+                                        .lightClickable {
+                                            if (installedDictCount > 0) {
+                                                viewModel.cycleBookFavoriteDict(book.id)
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        LightText(
+                                            text = book.title,
+                                            variant = LightTextVariant.Paragraph,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (book.author.isNotBlank()) {
+                                            LightText(
+                                                text = book.author,
+                                                variant = LightTextVariant.Detail,
+                                                lighten = true,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    SettingsPill(
+                                        label = pillLabel,
+                                        highlighted = overridePack != null,
+                                        onClick = {
+                                            if (installedDictCount > 0) {
+                                                viewModel.cycleBookFavoriteDict(book.id)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // 3. ADDING BOOKS
+                        // 3. ADDING BOOKS & WI-FI BACKUP
                         LightText(
-                            text = "ADDING BOOKS",
+                            text = "BOOKS, BACKUP & RESTORE",
                             variant = LightTextVariant.Detail,
                             lighten = true,
                             modifier = Modifier.padding(bottom = 6.dp),
@@ -881,7 +988,7 @@ class SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(end = rightPad, bottom = 18.dp)
+                                .padding(end = rightPad, bottom = 10.dp)
                                 .border(
                                     width = 1.dp,
                                     color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
@@ -897,11 +1004,11 @@ class SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 LightText(
-                                    text = "Add Books & Wi-Fi Transfer",
+                                    text = "Wi-Fi Transfer & Full Backup ZIP",
                                     variant = LightTextVariant.Subheading,
                                 )
                                 LightText(
-                                    text = "Download 19 free classics, drag-and-drop over Wi-Fi, or paste a link.",
+                                    text = "Upload books, export a Full Backup ZIP (books, notes, bookmarks, progress & per-book dictionaries), or restore a backup from any browser.",
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
                                     modifier = Modifier.padding(top = 2.dp),
@@ -916,12 +1023,6 @@ class SettingsScreen(
                         }
 
                         // 3b. USB DASHBOARD & CLOUD BACKUP
-                        LightText(
-                            text = "USB DASHBOARD & CLOUD BACKUP",
-                            variant = LightTextVariant.Detail,
-                            lighten = true,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -934,11 +1035,11 @@ class SettingsScreen(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             LightText(
-                                text = "Plug into your computer & open dashboard.thelightphone.com",
+                                text = "USB Dashboard & LightOS Cloud Backup",
                                 variant = LightTextVariant.Subheading,
                             )
                             LightText(
-                                text = "Drag books into 'Books', export a 1-click Notes & Bookmarks ZIP, or drop a backup file into 'Import'. Books and notes are also included in LightOS Cloud Backups.",
+                                text = "Plug into your computer & open dashboard.thelightphone.com to drag books into 'Books', export a 1-click Notes & Bookmarks ZIP, or drop a backup file into 'Import'. Books and notes are also included in LightOS Cloud Backups.",
                                 variant = LightTextVariant.Detail,
                                 lighten = true,
                                 modifier = Modifier.padding(top = 4.dp),

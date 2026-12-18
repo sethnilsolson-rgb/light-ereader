@@ -123,6 +123,12 @@ class ReaderRepository(
         map["$KEY_BOOK_PRIMARY_DICT_PREFIX$bookId"]?.takeIf { it.isNotBlank() }
     }
 
+    val bookPrimaryDictOverridesFlow: Flow<Map<String, String>> = settingsMap.map { map ->
+        map.entries
+            .filter { (k, v) -> k.startsWith(KEY_BOOK_PRIMARY_DICT_PREFIX) && v.isNotBlank() }
+            .associate { (k, v) -> k.removePrefix(KEY_BOOK_PRIMARY_DICT_PREFIX) to v }
+    }
+
     val dictCountsFlow: Flow<Map<String, Int>> = database.dictDao().getCountsByDict().map { rows ->
         rows.associate { it.dictId to it.entryCount }
     }
