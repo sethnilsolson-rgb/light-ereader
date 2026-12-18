@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,18 +15,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
@@ -533,18 +539,25 @@ class LibraryScreen(
                 }
             },
         )
-        val partition = partitionHomeBooks(
-            userBooks = userBooks,
-            continueBookId = continueBook?.id,
-        )
+        val shelfBooks = if (continueBook != null) {
+            userBooks.filterNot { it.id == continueBook?.id }
+        } else {
+            userBooks
+        }
+        // Keep the top screen clean & roomy (5 rows total matching Gospel Library's Hybrid Home),
+        // and place every remaining book + Add Books right below the subtle peek divider.
+        val maxTopShelf = if (continueBook != null) 3 else 4
+        val aboveFoldBooks = shelfBooks.take(maxTopShelf)
+        val belowFoldBooks = shelfBooks.drop(maxTopShelf)
 
         // Expand Continue Reading into a rich hero card whenever there is comfortable room (<= 2 shelf books)
         val expandedContinue = continueBook != null &&
-            !partition.showMoreBooksRow &&
-            partition.visibleBooks.size <= 2
-        val showAddBooksRow = userBooks.isNotEmpty() &&
-            !partition.showMoreBooksRow &&
-            partition.visibleBooks.size <= 1
+            belowFoldBooks.isEmpty() &&
+            aboveFoldBooks.size <= 2
+
+        val homeScrollState = rememberScrollState()
+        val coroutineScope = rememberCoroutineScope()
+        val density = LocalDensity.current
 
         LightTheme(colors = themeColors) {
             val content = LightThemeTokens.colors.content
@@ -577,20 +590,19 @@ class LibraryScreen(
                         modifier = Modifier.padding(bottom = 4.dp),
                     )
 
-                    // Single-screen, zero-scroll adaptive Home layout
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = sidePad),
-                    ) {
-                        val notesMeta = buildList {
-                            if (noteCount > 0) add("$noteCount ${if (noteCount == 1) "note" else "notes"}")
-                            if (bookmarkCount > 0) add("$bookmarkCount saved")
-                        }.joinToString(" · ").ifBlank { null }
+                    val notesMeta = buildList {
+                        if (noteCount > 0) add("$noteCount ${if (noteCount == 1) "note" else "notes"}")
+                        if (bookmarkCount > 0) add("$bookmarkCount saved")
+                    }.joinToString(" · ").ifBlank { null }
 
-                        if (userBooks.isEmpty()) {
-                            // Empty library: natural-height Add Books hero (never clips) + Bookmarks & Notes
+                    if (userBooks.isEmpty()) {
+                        // Empty library: natural-height Add Books hero (never clips) + Bookmarks & Notes
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = sidePad),
+                        ) {
                             EmptyLibraryHero(
                                 onOpenClassics = { openAddBooks(AddBooksTab.CLASSICS) },
                                 onOpenWifi = { openAddBooks(AddBooksTab.WIFI) },
@@ -611,143 +623,221 @@ class LibraryScreen(
                                 },
                                 modifier = Modifier.weight(1f),
                             )
-                        } else {
-                            // 1. Continue Reading (natural height when expanded so buttons can NEVER clip)
-                            continueBook?.let { recent ->
-                                if (expandedContinue) {
-                                    ExpandedContinueCard(
-                                        book = recent,
-                                        bookNoteCount = continueBookNoteCount,
-                                        loadingContents = loadingToc,
-                                        onResume = { openBook(recent) },
-                                        onOpenContents = {
-                                            if (recent.format == BookFormat.PDF) {
-                                                openBook(recent, startPosition = 0)
-                                            } else if (!loadingToc) {
-                                                loadingToc = true
-                                                viewModel.loadChapterTitles(recent) { titles ->
-                                                    loadingToc = false
-                                                    if (titles.isNotEmpty()) {
-                                                        navigateTo(
-                                                            screenFactory = { act ->
-                                                                TocScreen(
-                                                                    sealedActivity = act,
-                                                                    bookTitle = recent.title,
-                                                                    chapterTitles = titles,
-                                                                    currentChapterIndex = recent.currentPosition,
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    } else {
+                        // Hybrid Home: pinned top screen above the fold + subtle peek divider +
+                        // direct smooth scroll into the rest of the library & Add Books.
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            val peekHeight = 40.dp
+                            val aboveFoldHeight = (maxHeight - peekHeight).coerceAtLeast(240.dp)
+                            val scrollToLibraryPx = with(density) { aboveFoldHeight.roundToPx() }
+                            val showScrollCue by remember(scrollToLibraryPx) {
+                                derivedStateOf { homeScrollState.value < scrollToLibraryPx / 2 }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(homeScrollState)
+                                    .padding(horizontal = sidePad),
+                            ) {
+                                // Top Screen (zero scroll needed for active reading & top shelf)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(aboveFoldHeight),
+                                ) {
+                                    // 1. Continue Reading (natural height when expanded so buttons can NEVER clip)
+                                    continueBook?.let { recent ->
+                                        if (expandedContinue) {
+                                            ExpandedContinueCard(
+                                                book = recent,
+                                                bookNoteCount = continueBookNoteCount,
+                                                loadingContents = loadingToc,
+                                                onResume = { openBook(recent) },
+                                                onOpenContents = {
+                                                    if (recent.format == BookFormat.PDF) {
+                                                        openBook(recent, startPosition = 0)
+                                                    } else if (!loadingToc) {
+                                                        loadingToc = true
+                                                        viewModel.loadChapterTitles(recent) { titles ->
+                                                            loadingToc = false
+                                                            if (titles.isNotEmpty()) {
+                                                                navigateTo(
+                                                                    screenFactory = { act ->
+                                                                        TocScreen(
+                                                                            sealedActivity = act,
+                                                                            bookTitle = recent.title,
+                                                                            chapterTitles = titles,
+                                                                            currentChapterIndex = recent.currentPosition,
+                                                                        )
+                                                                    },
+                                                                    resultCallback = { selectedIdx ->
+                                                                        openBook(recent, startPosition = selectedIdx)
+                                                                    },
                                                                 )
-                                                            },
-                                                            resultCallback = { selectedIdx ->
-                                                                openBook(recent, startPosition = selectedIdx)
-                                                            },
-                                                        )
-                                                    } else {
-                                                        openBook(recent)
+                                                            } else {
+                                                                openBook(recent)
+                                                            }
+                                                        }
                                                     }
-                                                }
-                                            }
-                                        },
-                                        onOpenNotes = {
+                                                },
+                                                onOpenNotes = {
+                                                    navigateTo(screenFactory = { act ->
+                                                        if (continueBookNoteCount > 0) {
+                                                            BookmarksScreen(
+                                                                sealedActivity = act,
+                                                                initialBookId = recent.id,
+                                                                initialBookTitle = recent.title,
+                                                            )
+                                                        } else {
+                                                            BookmarksScreen(act)
+                                                        }
+                                                    })
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp, bottom = 8.dp),
+                                            )
+                                        } else {
+                                            CompactContinueRow(
+                                                book = recent,
+                                                onClick = { openBook(recent) },
+                                                modifier = Modifier.weight(1.25f),
+                                            )
+                                        }
+                                        HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                                    }
+
+                                    // 2. Bookmarks & Notes (consistent 1-line row matching Gospel Library)
+                                    HomeCompactRow(
+                                        title = "Bookmarks & Notes",
+                                        topKicker = null,
+                                        subtitle = null,
+                                        trailing = notesMeta,
+                                        onClick = {
                                             navigateTo(screenFactory = { act ->
-                                                if (continueBookNoteCount > 0) {
-                                                    BookmarksScreen(
-                                                        sealedActivity = act,
-                                                        initialBookId = recent.id,
-                                                        initialBookTitle = recent.title,
-                                                    )
-                                                } else {
-                                                    BookmarksScreen(act)
-                                                }
+                                                BookmarksScreen(act)
                                             })
                                         },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp, bottom = 8.dp),
+                                        modifier = Modifier.weight(0.95f),
                                     )
-                                } else {
-                                    CompactContinueRow(
-                                        book = recent,
-                                        onClick = { openBook(recent) },
-                                        modifier = Modifier.weight(1.3f),
+                                    if (aboveFoldBooks.isNotEmpty()) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                                    }
+
+                                    // 3. Top shelf books (prominent when few, crisp when full)
+                                    val roomyShelf = aboveFoldBooks.size <= 2 && belowFoldBooks.isEmpty()
+                                    aboveFoldBooks.forEachIndexed { idx, book ->
+                                        val trailingLabel = if (book.progressPercent > 0) {
+                                            "${book.progressPercent}%"
+                                        } else {
+                                            book.format.badge
+                                        }
+                                        val authorSub = book.author.takeIf { it.isNotBlank() }
+                                        HomeCompactRow(
+                                            title = book.title,
+                                            topKicker = null,
+                                            subtitle = authorSub,
+                                            trailing = trailingLabel,
+                                            useSubheading = roomyShelf,
+                                            progressPercent = if (roomyShelf && book.progressPercent > 0) book.progressPercent else null,
+                                            onClick = { openBook(book) },
+                                            modifier = Modifier.weight(if (roomyShelf) 1.1f else 1.0f),
+                                        )
+                                        if (idx < aboveFoldBooks.lastIndex) {
+                                            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                                        }
+                                    }
+                                }
+
+                                // Subtle Peek Divider & Cue at bottom edge of screen 1
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = content.copy(alpha = 0.32f),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(peekHeight)
+                                        .lightClickable {
+                                            coroutineScope.launch {
+                                                homeScrollState.animateScrollTo(scrollToLibraryPx)
+                                            }
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    LightText(
+                                        text = if (belowFoldBooks.isNotEmpty()) {
+                                            "ALL BOOKS (${userBooks.size})"
+                                        } else {
+                                            "ADD & BROWSE"
+                                        },
+                                        variant = LightTextVariant.Superfine,
+                                        lighten = true,
+                                    )
+                                    LightText(
+                                        text = if (showScrollCue) {
+                                            "Scroll ↓"
+                                        } else if (belowFoldBooks.isNotEmpty()) {
+                                            "${belowFoldBooks.size} more · Add Books"
+                                        } else {
+                                            "Classics & Wi-Fi"
+                                        },
+                                        variant = LightTextVariant.Superfine,
+                                        lighten = true,
                                     )
                                 }
-                                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                            }
 
-                            // 2. Bookmarks & Notes (consistent 1-line row matching Gospel Library)
-                            val hasBelowBookmarks = partition.visibleBooks.isNotEmpty() ||
-                                partition.showMoreBooksRow ||
-                                showAddBooksRow
-                            HomeCompactRow(
-                                title = "Bookmarks & Notes",
-                                topKicker = null,
-                                subtitle = null,
-                                trailing = notesMeta,
-                                onClick = {
-                                    navigateTo(screenFactory = { act ->
-                                        BookmarksScreen(act)
-                                    })
-                                },
-                                modifier = Modifier.weight(0.95f),
-                            )
-                            if (hasBelowBookmarks) {
-                                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                            }
-
-                            // 3. Visible shelf books (prominent when few, compact when full)
-                            val roomyShelf = partition.visibleBooks.size <= 2 && !partition.showMoreBooksRow
-                            partition.visibleBooks.forEachIndexed { idx, book ->
-                                val trailingLabel = if (book.progressPercent > 0) {
-                                    "${book.progressPercent}%"
-                                } else {
-                                    book.format.badge
+                                // Full Library directly below (every remaining book, 1 tap to read)
+                                belowFoldBooks.forEachIndexed { idx, book ->
+                                    BookRowItem(
+                                        book = book,
+                                        onClick = { openBook(book) },
+                                    )
+                                    if (idx < belowFoldBooks.lastIndex) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                                    }
                                 }
-                                val authorSub = book.author.takeIf { it.isNotBlank() }
-                                HomeCompactRow(
-                                    title = book.title,
-                                    topKicker = null,
-                                    subtitle = authorSub,
-                                    trailing = trailingLabel,
-                                    useSubheading = roomyShelf,
-                                    progressPercent = if (roomyShelf && book.progressPercent > 0) book.progressPercent else null,
-                                    onClick = { openBook(book) },
-                                    modifier = Modifier.weight(if (roomyShelf) 1.1f else 1.0f),
-                                )
-                                val hasNext = idx < partition.visibleBooks.lastIndex ||
-                                    partition.showMoreBooksRow ||
-                                    showAddBooksRow
-                                if (hasNext) {
-                                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                                }
-                            }
 
-                            // 4. Overflow -> "More Books" OR quiet "Add Books" when library is small
-                            if (partition.showMoreBooksRow) {
-                                HomeCompactRow(
-                                    title = "More Books",
-                                    topKicker = null,
-                                    subtitle = null,
-                                    trailing = "All ${userBooks.size} books",
-                                    onClick = {
-                                        navigateTo(screenFactory = { act ->
-                                            AllBooksScreen(act)
-                                        })
-                                    },
-                                    modifier = Modifier.weight(0.95f),
-                                )
-                            } else if (showAddBooksRow) {
-                                HomeCompactRow(
-                                    title = "Add Books",
-                                    topKicker = null,
-                                    subtitle = null,
-                                    trailing = "Free Classics · Wi-Fi",
+                                if (belowFoldBooks.isNotEmpty()) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = content.copy(alpha = 0.24f),
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                    LightText(
+                                        text = "ADD BOOKS",
+                                        variant = LightTextVariant.Superfine,
+                                        lighten = true,
+                                        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                                    )
+                                }
+
+                                HomeLibraryActionRow(
+                                    title = "Free Classics",
+                                    subtitle = "19 offline public-domain books",
+                                    trailing = "›",
                                     onClick = { openAddBooks(AddBooksTab.CLASSICS) },
-                                    modifier = Modifier.weight(0.95f),
                                 )
+                                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                                HomeLibraryActionRow(
+                                    title = "Upload via Wi-Fi / USB",
+                                    subtitle = "Transfer EPUB, PDF & TXT books",
+                                    trailing = "›",
+                                    onClick = { openAddBooks(AddBooksTab.WIFI) },
+                                )
+
+                                Spacer(modifier = Modifier.height(20.dp))
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(6.dp))
                     }
                 }
 
@@ -1335,6 +1425,52 @@ private fun BookRowItem(
         }
         Spacer(modifier = Modifier.width(8.dp))
         FormatBadge(book.format.badge)
+    }
+}
+
+@Composable
+private fun HomeLibraryActionRow(
+    title: String,
+    subtitle: String?,
+    trailing: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .lightClickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            LightText(
+                text = title,
+                variant = LightTextVariant.Paragraph,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                LightText(
+                    text = subtitle,
+                    variant = LightTextVariant.Superfine,
+                    lighten = true,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        if (!trailing.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            LightText(
+                text = trailing,
+                variant = LightTextVariant.Superfine,
+                lighten = true,
+                maxLines = 1,
+            )
+        }
     }
 }
 
