@@ -57,6 +57,9 @@ internal object WheelModeSession {
     val isActive: Boolean
         get() = _active.value
 
+    @Volatile
+    var inverted: Boolean = false
+
     fun set(enabled: Boolean) {
         _active.value = enabled
     }
@@ -226,8 +229,8 @@ internal fun WheelGestureEffect(
         var pendingJob: Job? = null
         bridge.keyEvents.collect { code ->
             when (code) {
-                LIGHT_KEYCODE_ROTARY_TURN_UP -> latestUp()
-                LIGHT_KEYCODE_ROTARY_TURN_DOWN -> latestDown()
+                LIGHT_KEYCODE_ROTARY_TURN_UP -> if (WheelModeSession.inverted) latestDown() else latestUp()
+                LIGHT_KEYCODE_ROTARY_TURN_DOWN -> if (WheelModeSession.inverted) latestUp() else latestDown()
                 LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> {
                     val nowMs = SystemClock.uptimeMillis()
                     when (val decision = classifier.onPress(nowMs)) {

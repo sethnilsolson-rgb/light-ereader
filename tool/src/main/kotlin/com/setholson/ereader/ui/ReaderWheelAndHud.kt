@@ -342,6 +342,7 @@ internal fun resolveEReaderWheelAction(
     wheelEnabled: Boolean,
     isPagedLikeMode: Boolean,
     overlayBlocked: Boolean,
+    wheelInverted: Boolean = false,
 ): EReaderWheelAction {
     if (!wheelEnabled || overlayBlocked) return EReaderWheelAction.NONE
     if (keyCode == LIGHT_KEYCODE_ROTARY_BUTTON_PRESS) {
@@ -349,8 +350,10 @@ internal fun resolveEReaderWheelAction(
     }
     return if (!isPagedLikeMode) {
         when (keyCode) {
-            LIGHT_KEYCODE_ROTARY_TURN_UP -> EReaderWheelAction.SCROLL_UP
-            LIGHT_KEYCODE_ROTARY_TURN_DOWN -> EReaderWheelAction.SCROLL_DOWN
+            LIGHT_KEYCODE_ROTARY_TURN_UP ->
+                if (wheelInverted) EReaderWheelAction.SCROLL_DOWN else EReaderWheelAction.SCROLL_UP
+            LIGHT_KEYCODE_ROTARY_TURN_DOWN ->
+                if (wheelInverted) EReaderWheelAction.SCROLL_UP else EReaderWheelAction.SCROLL_DOWN
             else -> EReaderWheelAction.NONE
         }
     } else {

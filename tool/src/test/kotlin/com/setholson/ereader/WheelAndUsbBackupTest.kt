@@ -89,6 +89,40 @@ class WheelAndUsbBackupTest {
     }
 
     @Test
+    fun wheelInvertSwapsScrollDirectionWithoutAffectingClicks() {
+        assertEquals(
+            EReaderWheelAction.SCROLL_DOWN,
+            resolveEReaderWheelAction(
+                keyCode = LIGHT_KEYCODE_ROTARY_TURN_UP,
+                wheelEnabled = true,
+                isPagedLikeMode = false,
+                overlayBlocked = false,
+                wheelInverted = true,
+            ),
+        )
+        assertEquals(
+            EReaderWheelAction.SCROLL_UP,
+            resolveEReaderWheelAction(
+                keyCode = LIGHT_KEYCODE_ROTARY_TURN_DOWN,
+                wheelEnabled = true,
+                isPagedLikeMode = false,
+                overlayBlocked = false,
+                wheelInverted = true,
+            ),
+        )
+        assertEquals(
+            EReaderWheelAction.NEXT_PAGE,
+            resolveEReaderWheelAction(
+                keyCode = LIGHT_KEYCODE_ROTARY_BUTTON_PRESS,
+                wheelEnabled = true,
+                isPagedLikeMode = false,
+                overlayBlocked = false,
+                wheelInverted = true,
+            ),
+        )
+    }
+
+    @Test
     fun wheelRespectsDisabledSettingAndOverlays() {
         assertEquals(
             EReaderWheelAction.NONE,

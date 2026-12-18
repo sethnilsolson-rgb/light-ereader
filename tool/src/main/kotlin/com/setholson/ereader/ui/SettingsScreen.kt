@@ -77,6 +77,9 @@ class SettingsViewModel(
     private val _wheelSpinAcceleration = MutableStateFlow(true)
     val wheelSpinAcceleration: StateFlow<Boolean> = _wheelSpinAcceleration.asStateFlow()
 
+    private val _wheelInverted = MutableStateFlow(false)
+    val wheelInverted: StateFlow<Boolean> = _wheelInverted.asStateFlow()
+
     private val _bookmarkOnLeft = MutableStateFlow(true)
     val bookmarkOnLeft: StateFlow<Boolean> = _bookmarkOnLeft.asStateFlow()
 
@@ -109,6 +112,7 @@ class SettingsViewModel(
 
     private var settingsJob: Job? = null
     private var wheelJob: Job? = null
+    private var wheelInvertJob: Job? = null
     private var countsJob: Job? = null
     private var booksJob: Job? = null
 
@@ -151,6 +155,11 @@ class SettingsViewModel(
                 _progressMode.value = vals[3] as ReaderProgressMode
                 _excludeBackMatter.value = vals[4] as Boolean
             }
+        }
+
+        wheelInvertJob?.cancel()
+        wheelInvertJob = viewModelScope.launch {
+            repository.wheelInvertedFlow.collect { _wheelInverted.value = it }
         }
 
         countsJob?.cancel()
@@ -206,6 +215,14 @@ class SettingsViewModel(
         _wheelSpinAcceleration.value = next
         viewModelScope.launch {
             repository.setWheelSpinAcceleration(next)
+        }
+    }
+
+    fun toggleWheelInverted() {
+        val next = !_wheelInverted.value
+        _wheelInverted.value = next
+        viewModelScope.launch {
+            repository.setWheelInverted(next)
         }
     }
 
@@ -332,6 +349,7 @@ class SettingsScreen(
         val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
+        val wheelInverted by viewModel.wheelInverted.collectAsState()
         val bookmarkOnLeft by viewModel.bookmarkOnLeft.collectAsState()
         val progressMode by viewModel.progressMode.collectAsState()
         val excludeBackMatter by viewModel.excludeBackMatter.collectAsState()
@@ -676,6 +694,43 @@ class SettingsScreen(
                                 label = if (wheelSpinAcceleration) "On" else "Off",
                                 highlighted = wheelSpinAcceleration,
                                 onClick = { viewModel.toggleWheelSpinAcceleration() },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = rightPad, bottom = 10.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { viewModel.toggleWheelInverted() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                LightText(
+                                    text = "Invert Wheel Direction",
+                                    variant = LightTextVariant.Subheading,
+                                )
+                                LightText(
+                                    text = if (wheelInverted) {
+                                        "Inverted — turning the wheel up scrolls down, turning down scrolls up."
+                                    } else {
+                                        "Standard — turning the wheel up scrolls up, turning down scrolls down."
+                                    },
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SettingsPill(
+                                label = if (wheelInverted) "On" else "Off",
+                                highlighted = wheelInverted,
+                                onClick = { viewModel.toggleWheelInverted() },
                             )
                         }
 

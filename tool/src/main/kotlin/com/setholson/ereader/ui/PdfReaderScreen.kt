@@ -245,6 +245,9 @@ class PdfReaderViewModel(
     private val _wheelSpinAcceleration = MutableStateFlow(true)
     val wheelSpinAcceleration: StateFlow<Boolean> = _wheelSpinAcceleration.asStateFlow()
 
+    private val _wheelInverted = MutableStateFlow(false)
+    val wheelInverted: StateFlow<Boolean> = _wheelInverted.asStateFlow()
+
     private val _bookmarkOnLeft = MutableStateFlow(true)
     val bookmarkOnLeft: StateFlow<Boolean> = _bookmarkOnLeft.asStateFlow()
 
@@ -312,6 +315,7 @@ class PdfReaderViewModel(
             _wheelControlsEnabled.value = repository.getWheelControlsEnabledSync()
             _wheelSensitivity.value = repository.getWheelSensitivitySync()
             _wheelSpinAcceleration.value = repository.getWheelSpinAccelerationSync()
+            _wheelInverted.value = repository.getWheelInvertedSync()
             _bookmarkOnLeft.value = repository.getBookmarkOnLeftSync()
         }
         if (!hasInitialized) {
@@ -786,6 +790,14 @@ class PdfReaderViewModel(
         }
     }
 
+    fun toggleWheelInverted() {
+        val next = !_wheelInverted.value
+        _wheelInverted.value = next
+        viewModelScope.launch {
+            repository.setWheelInverted(next)
+        }
+    }
+
     fun toggleProgressVisibility() {
         val next = when (_progressMode.value) {
             ReaderProgressMode.BOOK -> ReaderProgressMode.TIME_LEFT
@@ -1010,15 +1022,22 @@ class PdfReaderScreen(
     @Volatile
     private var readerWheelMenuOpenSnapshot = false
 
+    @Volatile
+    private var wheelInvertedSnapshot = false
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (readerWheelMenuOpenSnapshot) {
             when (keyCode) {
                 LIGHT_KEYCODE_ROTARY_TURN_UP -> {
-                    wheelActions.tryEmit(EReaderWheelAction.SCROLL_UP)
+                    wheelActions.tryEmit(
+                        if (wheelInvertedSnapshot) EReaderWheelAction.SCROLL_DOWN else EReaderWheelAction.SCROLL_UP
+                    )
                     return true
                 }
                 LIGHT_KEYCODE_ROTARY_TURN_DOWN -> {
-                    wheelActions.tryEmit(EReaderWheelAction.SCROLL_DOWN)
+                    wheelActions.tryEmit(
+                        if (wheelInvertedSnapshot) EReaderWheelAction.SCROLL_UP else EReaderWheelAction.SCROLL_DOWN
+                    )
                     return true
                 }
                 LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> {
@@ -1038,6 +1057,7 @@ class PdfReaderScreen(
             wheelEnabled = wheelEnabledSnapshot,
             isPagedLikeMode = isPagedLikeModeSnapshot,
             overlayBlocked = wheelOverlayBlockedSnapshot,
+            wheelInverted = wheelInvertedSnapshot,
         )
         if (action != EReaderWheelAction.NONE) {
             if (action != EReaderWheelAction.NEXT_PAGE || event.repeatCount == 0) {
@@ -1053,11 +1073,13 @@ class PdfReaderScreen(
         if (readerWheelMenuOpenSnapshot) {
             when (keyCode) {
                 LIGHT_KEYCODE_ROTARY_TURN_UP -> {
-                    repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(EReaderWheelAction.SCROLL_UP) }
+                    val mapped = if (wheelInvertedSnapshot) EReaderWheelAction.SCROLL_DOWN else EReaderWheelAction.SCROLL_UP
+                    repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(mapped) }
                     return true
                 }
                 LIGHT_KEYCODE_ROTARY_TURN_DOWN -> {
-                    repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(EReaderWheelAction.SCROLL_DOWN) }
+                    val mapped = if (wheelInvertedSnapshot) EReaderWheelAction.SCROLL_UP else EReaderWheelAction.SCROLL_DOWN
+                    repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(mapped) }
                     return true
                 }
             }
@@ -1067,6 +1089,7 @@ class PdfReaderScreen(
             wheelEnabled = wheelEnabledSnapshot,
             isPagedLikeMode = isPagedLikeModeSnapshot,
             overlayBlocked = wheelOverlayBlockedSnapshot,
+            wheelInverted = wheelInvertedSnapshot,
         )
         if (action != EReaderWheelAction.NONE) {
             if (action == EReaderWheelAction.SCROLL_UP || action == EReaderWheelAction.SCROLL_DOWN) {
@@ -1097,6 +1120,7 @@ class PdfReaderScreen(
             wheelEnabled = wheelEnabledSnapshot,
             isPagedLikeMode = isPagedLikeModeSnapshot,
             overlayBlocked = wheelOverlayBlockedSnapshot,
+            wheelInverted = wheelInvertedSnapshot,
         )
         if (action != EReaderWheelAction.NONE) {
             return true
@@ -1187,6 +1211,7 @@ class PdfReaderScreen(
         val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
+        val wheelInverted by viewModel.wheelInverted.collectAsState()
         val bookmarkOnLeft by viewModel.bookmarkOnLeft.collectAsState()
         val lookupEnabled by viewModel.lookupEnabled.collectAsState()
         val isLookingUp by viewModel.isLookingUp.collectAsState()
@@ -1450,6 +1475,24 @@ class PdfReaderScreen(
             }
         }
 
+        fun turnNextSubPageOnly() {
+            if (!showInlineImageInTextMode && pageMode == ReaderPageMode.PAGED && safeSubPageIndex < pagedPages.lastIndex) {
+                val nextIdx = safeSubPageIndex + 1
+                currentSubPageIndex = nextIdx
+                pinnedAnchor = pagedPages[nextIdx].startAnchor()
+                viewModel.onTextScrollChanged(pagedPages[nextIdx].permilleStart)
+            }
+        }
+
+        fun turnPrevSubPageOnly() {
+            if (!showInlineImageInTextMode && pageMode == ReaderPageMode.PAGED && safeSubPageIndex > 0) {
+                val prevIdx = safeSubPageIndex - 1
+                currentSubPageIndex = prevIdx
+                pinnedAnchor = pagedPages[prevIdx].startAnchor()
+                viewModel.onTextScrollChanged(pagedPages[prevIdx].permilleStart)
+            }
+        }
+
         fun turnPrevInTextMode() {
             if (!showInlineImageInTextMode && pageMode == ReaderPageMode.PAGED) {
                 if (safeSubPageIndex > 0) {
@@ -1603,15 +1646,16 @@ class PdfReaderScreen(
             showInlineImageInTextMode,
             pageMode,
             isOverlayOpen,
-            isSelectingNoteWords,
             isExtractingText,
             composingNote,
             readerWheelMenuOpen,
+            wheelInverted,
         ) {
             wheelEnabledSnapshot = effectiveWheelControlsEnabled
             isPagedLikeModeSnapshot = !isTextMode || showInlineImageInTextMode || pageMode == ReaderPageMode.PAGED
-            wheelOverlayBlockedSnapshot = isOverlayOpen || isSelectingNoteWords || isExtractingText || composingNote != null
+            wheelOverlayBlockedSnapshot = isOverlayOpen || isExtractingText || composingNote != null
             readerWheelMenuOpenSnapshot = readerWheelMenuOpen
+            wheelInvertedSnapshot = wheelInverted
         }
 
         val currentIsTextMode by rememberUpdatedState(isTextMode)
@@ -1621,8 +1665,12 @@ class PdfReaderScreen(
         val currentWheelSpinAccel by rememberUpdatedState(wheelSpinAcceleration)
         val currentDensity by rememberUpdatedState(density)
         val wheelPageCallbacks = remember { EReaderWheelPageCallbacks() }
-        wheelPageCallbacks.goNext = { turnNextInTextMode() }
-        wheelPageCallbacks.goPrev = { turnPrevInTextMode() }
+        wheelPageCallbacks.goNext = {
+            if (isSelectingNoteWords) turnNextSubPageOnly() else turnNextInTextMode()
+        }
+        wheelPageCallbacks.goPrev = {
+            if (isSelectingNoteWords) turnPrevSubPageOnly() else turnPrevInTextMode()
+        }
         val wheelClickClassifier = remember { WheelMultiClickClassifier() }
         val smoothWheelScroller = remember { SmoothWheelScrollEngine() }
         var pendingWheelClickJob by remember { mutableStateOf<Job?>(null) }
@@ -1640,6 +1688,7 @@ class PdfReaderScreen(
             fontSize,
             wheelSensitivity,
             wheelSpinAcceleration,
+            wheelInverted,
         ) {
             buildList {
                 add(WheelDialItem("next", "Next Page", trailing = "→"))
@@ -1659,6 +1708,7 @@ class PdfReaderScreen(
                 add(WheelDialItem("fullscreen", "Full Screen", trailing = if (isFullScreen) "On" else "Off"))
                 add(WheelDialItem("sensitivity", "Wheel Sensitivity", subtitle = "${wheelSensitivity.stepDp.toInt()}dp/tick", trailing = wheelSensitivity.shortLabel))
                 add(WheelDialItem("accel", "Spin-to-Fly Acceleration", trailing = if (wheelSpinAcceleration) "On" else "Off"))
+                add(WheelDialItem("invert_wheel", "Invert Wheel Direction", trailing = if (wheelInverted) "On" else "Off"))
                 add(WheelDialItem("library", "Back to Library", trailing = "‹"))
             }
         }
@@ -1698,6 +1748,7 @@ class PdfReaderScreen(
                 }
                 "sensitivity" -> viewModel.cycleWheelSensitivity()
                 "accel" -> viewModel.toggleWheelSpinAcceleration()
+                "invert_wheel" -> viewModel.toggleWheelInverted()
                 "library" -> {
                     readerWheelMenuOpen = false
                     goBack()
@@ -2274,10 +2325,24 @@ class PdfReaderScreen(
                                     .fillMaxWidth()
                                     .onSizeChanged { textViewportSize = it }
                                     .readerHorizontalSwipes(
-                                        enabled = !isOverlayOpen && !isSelectingNoteWords,
-                                        onEdgeSwipeBack = { goBack() },
-                                        onSwipeRight = { turnPrevInTextMode() },
-                                        onSwipeLeft = { turnNextInTextMode() },
+                                        enabled = !isOverlayOpen,
+                                        onEdgeSwipeBack = {
+                                            if (isSelectingNoteWords) {
+                                                if (!showInlineImageInTextMode && pageMode == ReaderPageMode.PAGED && safeSubPageIndex > 0) {
+                                                    turnPrevSubPageOnly()
+                                                } else {
+                                                    viewModel.cancelNoteWordSelection()
+                                                }
+                                            } else {
+                                                goBack()
+                                            }
+                                        },
+                                        onSwipeRight = {
+                                            if (isSelectingNoteWords) turnPrevSubPageOnly() else turnPrevInTextMode()
+                                        },
+                                        onSwipeLeft = {
+                                            if (isSelectingNoteWords) turnNextSubPageOnly() else turnNextInTextMode()
+                                        },
                                     )
                                     .pointerInput(isOverlayOpen, isSelectingNoteWords, isFullScreen) {
                                         if (isOverlayOpen || isSelectingNoteWords) return@pointerInput
@@ -2714,11 +2779,19 @@ class PdfReaderScreen(
                         }
                     }
 
-                    // Bottom Page Navigation Bar (hidden in Full Screen)
+                    // Bottom Page Navigation Bar (hidden in Full Screen, always visible during note word selection)
                     if (!hideChrome) {
                         val isTextPaged = isTextMode && !showInlineImageInTextMode && pageMode == ReaderPageMode.PAGED && pagedPages.isNotEmpty()
-                        val canGoBack = if (isTextPaged) safeSubPageIndex > 0 || hasPrev else hasPrev
-                        val canGoForward = if (isTextPaged) safeSubPageIndex < pagedPages.lastIndex || hasNext else hasNext
+                        val canGoBack = when {
+                            isSelectingNoteWords -> isTextPaged && safeSubPageIndex > 0
+                            isTextPaged -> safeSubPageIndex > 0 || hasPrev
+                            else -> hasPrev
+                        }
+                        val canGoForward = when {
+                            isSelectingNoteWords -> isTextPaged && safeSubPageIndex < pagedPages.lastIndex
+                            isTextPaged -> safeSubPageIndex < pagedPages.lastIndex || hasNext
+                            else -> hasNext
+                        }
 
                         Row(
                             modifier = Modifier
@@ -2733,7 +2806,11 @@ class PdfReaderScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .lightClickable {
-                                            if (isTextPaged) turnPrevInTextMode() else viewModel.previousPage()
+                                            when {
+                                                isSelectingNoteWords -> turnPrevSubPageOnly()
+                                                isTextPaged -> turnPrevInTextMode()
+                                                else -> viewModel.previousPage()
+                                            }
                                         },
                                 )
                             } else {
@@ -2765,7 +2842,11 @@ class PdfReaderScreen(
                                         text = "Next →",
                                         variant = LightTextVariant.Detail,
                                         modifier = Modifier.lightClickable {
-                                            if (isTextPaged) turnNextInTextMode() else viewModel.nextPage()
+                                            when {
+                                                isSelectingNoteWords -> turnNextSubPageOnly()
+                                                isTextPaged -> turnNextInTextMode()
+                                                else -> viewModel.nextPage()
+                                            }
                                         },
                                     )
                                 }

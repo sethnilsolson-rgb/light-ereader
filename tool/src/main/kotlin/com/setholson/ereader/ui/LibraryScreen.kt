@@ -173,7 +173,10 @@ class LibraryViewModel(
 
         wheelJob?.cancel()
         wheelJob = viewModelScope.launch {
-            repository.wheelSensitivityFlow.collect { _wheelSensitivity.value = it }
+            combine(
+                repository.wheelSensitivityFlow,
+                repository.wheelInvertedFlow,
+            ) { sens, _ -> sens }.collect { _wheelSensitivity.value = it }
         }
     }
 

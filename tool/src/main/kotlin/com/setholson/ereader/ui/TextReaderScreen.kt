@@ -171,6 +171,9 @@ class TextReaderViewModel(
     private val _wheelSpinAcceleration = MutableStateFlow(true)
     val wheelSpinAcceleration: StateFlow<Boolean> = _wheelSpinAcceleration.asStateFlow()
 
+    private val _wheelInverted = MutableStateFlow(false)
+    val wheelInverted: StateFlow<Boolean> = _wheelInverted.asStateFlow()
+
     private val _bookmarkOnLeft = MutableStateFlow(true)
     val bookmarkOnLeft: StateFlow<Boolean> = _bookmarkOnLeft.asStateFlow()
 
@@ -240,6 +243,7 @@ class TextReaderViewModel(
             _wheelControlsEnabled.value = repository.getWheelControlsEnabledSync()
             _wheelSensitivity.value = repository.getWheelSensitivitySync()
             _wheelSpinAcceleration.value = repository.getWheelSpinAccelerationSync()
+            _wheelInverted.value = repository.getWheelInvertedSync()
             _bookmarkOnLeft.value = repository.getBookmarkOnLeftSync()
         }
 
@@ -460,6 +464,14 @@ class TextReaderViewModel(
         }
     }
 
+    fun toggleWheelInverted() {
+        val next = !_wheelInverted.value
+        _wheelInverted.value = next
+        viewModelScope.launch {
+            repository.setWheelInverted(next)
+        }
+    }
+
     fun cycleProgressMode() {
         val next = _progressMode.value.next()
         _progressMode.value = next
@@ -643,15 +655,22 @@ class TextReaderScreen(
     @Volatile
     private var readerWheelMenuOpenSnapshot = false
 
+    @Volatile
+    private var wheelInvertedSnapshot = false
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (readerWheelMenuOpenSnapshot) {
             when (keyCode) {
                 LIGHT_KEYCODE_ROTARY_TURN_UP -> {
-                    wheelActions.tryEmit(EReaderWheelAction.SCROLL_UP)
+                    wheelActions.tryEmit(
+                        if (wheelInvertedSnapshot) EReaderWheelAction.SCROLL_DOWN else EReaderWheelAction.SCROLL_UP
+                    )
                     return true
                 }
                 LIGHT_KEYCODE_ROTARY_TURN_DOWN -> {
-                    wheelActions.tryEmit(EReaderWheelAction.SCROLL_DOWN)
+                    wheelActions.tryEmit(
+                        if (wheelInvertedSnapshot) EReaderWheelAction.SCROLL_UP else EReaderWheelAction.SCROLL_DOWN
+                    )
                     return true
                 }
                 LIGHT_KEYCODE_ROTARY_BUTTON_PRESS -> {
@@ -671,6 +690,7 @@ class TextReaderScreen(
             wheelEnabled = wheelEnabledSnapshot,
             isPagedLikeMode = isPagedModeSnapshot,
             overlayBlocked = wheelOverlayBlockedSnapshot,
+            wheelInverted = wheelInvertedSnapshot,
         )
         if (action != EReaderWheelAction.NONE) {
             if (action != EReaderWheelAction.NEXT_PAGE || event.repeatCount == 0) {
@@ -686,11 +706,13 @@ class TextReaderScreen(
         if (readerWheelMenuOpenSnapshot) {
             when (keyCode) {
                 LIGHT_KEYCODE_ROTARY_TURN_UP -> {
-                    repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(EReaderWheelAction.SCROLL_UP) }
+                    val mapped = if (wheelInvertedSnapshot) EReaderWheelAction.SCROLL_DOWN else EReaderWheelAction.SCROLL_UP
+                    repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(mapped) }
                     return true
                 }
                 LIGHT_KEYCODE_ROTARY_TURN_DOWN -> {
-                    repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(EReaderWheelAction.SCROLL_DOWN) }
+                    val mapped = if (wheelInvertedSnapshot) EReaderWheelAction.SCROLL_UP else EReaderWheelAction.SCROLL_DOWN
+                    repeat(repeatCount.coerceIn(1, 4)) { wheelActions.tryEmit(mapped) }
                     return true
                 }
             }
@@ -700,6 +722,7 @@ class TextReaderScreen(
             wheelEnabled = wheelEnabledSnapshot,
             isPagedLikeMode = isPagedModeSnapshot,
             overlayBlocked = wheelOverlayBlockedSnapshot,
+            wheelInverted = wheelInvertedSnapshot,
         )
         if (action != EReaderWheelAction.NONE) {
             if (action == EReaderWheelAction.SCROLL_UP || action == EReaderWheelAction.SCROLL_DOWN) {
@@ -730,6 +753,7 @@ class TextReaderScreen(
             wheelEnabled = wheelEnabledSnapshot,
             isPagedLikeMode = isPagedModeSnapshot,
             overlayBlocked = wheelOverlayBlockedSnapshot,
+            wheelInverted = wheelInvertedSnapshot,
         )
         if (action != EReaderWheelAction.NONE) {
             return true
@@ -802,6 +826,7 @@ class TextReaderScreen(
         val wheelControlsEnabled by viewModel.wheelControlsEnabled.collectAsState()
         val wheelSensitivity by viewModel.wheelSensitivity.collectAsState()
         val wheelSpinAcceleration by viewModel.wheelSpinAcceleration.collectAsState()
+        val wheelInverted by viewModel.wheelInverted.collectAsState()
         val bookmarkOnLeft by viewModel.bookmarkOnLeft.collectAsState()
         val progressMode by viewModel.progressMode.collectAsState()
         val excludeBackMatter by viewModel.excludeBackMatter.collectAsState()
@@ -1033,6 +1058,24 @@ class TextReaderScreen(
             }
         }
 
+        fun turnNextPageInChapterOnly() {
+            if (pageMode == ReaderPageMode.PAGED && safePageIndex < pages.lastIndex) {
+                val nextIdx = safePageIndex + 1
+                currentPageIndex = nextIdx
+                pinnedAnchor = pages[nextIdx].startAnchor()
+                viewModel.onScrollChanged(pages[nextIdx].permilleStart)
+            }
+        }
+
+        fun turnPrevPageInChapterOnly() {
+            if (pageMode == ReaderPageMode.PAGED && safePageIndex > 0) {
+                val prevIdx = safePageIndex - 1
+                currentPageIndex = prevIdx
+                pinnedAnchor = pages[prevIdx].startAnchor()
+                viewModel.onScrollChanged(pages[prevIdx].permilleStart)
+            }
+        }
+
         fun turnPrevPageOrChapter() {
             if (pageMode == ReaderPageMode.PAGED) {
                 if (safePageIndex > 0) {
@@ -1077,16 +1120,21 @@ class TextReaderScreen(
         var readerWheelStep by remember { mutableStateOf("MENU") } // MENU, CHAPTERS
         var readerWheelIdx by remember { mutableIntStateOf(0) }
 
-        LaunchedEffect(effectiveWheelControlsEnabled, pageMode, isOverlayOpen, isSelectingNoteWords, composingNote, readerWheelMenuOpen) {
+        LaunchedEffect(effectiveWheelControlsEnabled, pageMode, isOverlayOpen, composingNote, readerWheelMenuOpen, wheelInverted) {
             wheelEnabledSnapshot = effectiveWheelControlsEnabled
             isPagedModeSnapshot = pageMode == ReaderPageMode.PAGED
-            wheelOverlayBlockedSnapshot = isOverlayOpen || isSelectingNoteWords || composingNote != null
+            wheelOverlayBlockedSnapshot = isOverlayOpen || composingNote != null
             readerWheelMenuOpenSnapshot = readerWheelMenuOpen
+            wheelInvertedSnapshot = wheelInverted
         }
 
         val wheelPageCallbacks = remember { EReaderWheelPageCallbacks() }
-        wheelPageCallbacks.goNext = { turnNextPageOrChapter() }
-        wheelPageCallbacks.goPrev = { turnPrevPageOrChapter() }
+        wheelPageCallbacks.goNext = {
+            if (isSelectingNoteWords) turnNextPageInChapterOnly() else turnNextPageOrChapter()
+        }
+        wheelPageCallbacks.goPrev = {
+            if (isSelectingNoteWords) turnPrevPageInChapterOnly() else turnPrevPageOrChapter()
+        }
         val currentPageMode by rememberUpdatedState(pageMode)
         val currentWheelControlsEnabled by rememberUpdatedState(effectiveWheelControlsEnabled)
         val currentWheelSensitivity by rememberUpdatedState(wheelSensitivity)
@@ -1108,6 +1156,7 @@ class TextReaderScreen(
             fontSize,
             wheelSensitivity,
             wheelSpinAcceleration,
+            wheelInverted,
         ) {
             if (readerWheelStep == "CHAPTERS") {
                 book?.chapters.orEmpty().mapIndexed { idx, ch ->
@@ -1129,6 +1178,7 @@ class TextReaderScreen(
                     add(WheelDialItem("fullscreen", "Full Screen", trailing = if (isFullScreen) "On" else "Off"))
                     add(WheelDialItem("sensitivity", "Wheel Sensitivity", subtitle = "${wheelSensitivity.stepDp.toInt()}dp/tick", trailing = wheelSensitivity.shortLabel))
                     add(WheelDialItem("accel", "Spin-to-Fly Acceleration", trailing = if (wheelSpinAcceleration) "On" else "Off"))
+                    add(WheelDialItem("invert_wheel", "Invert Wheel Direction", trailing = if (wheelInverted) "On" else "Off"))
                     add(WheelDialItem("font", "Font Size", trailing = fontSize.label))
                     add(WheelDialItem("library", "Back to Library", trailing = "‹"))
                 }
@@ -1175,6 +1225,7 @@ class TextReaderScreen(
                 }
                 "sensitivity" -> viewModel.cycleWheelSensitivity()
                 "accel" -> viewModel.toggleWheelSpinAcceleration()
+                "invert_wheel" -> viewModel.toggleWheelInverted()
                 "font" -> viewModel.cycleFontSize(readActiveScrollPermille())
                 "library" -> {
                     readerWheelMenuOpen = false
@@ -1391,10 +1442,24 @@ class TextReaderScreen(
                     .fillMaxSize()
                     .background(LightThemeTokens.colors.background)
                     .readerHorizontalSwipes(
-                        enabled = !isOverlayOpen && !isSelectingNoteWords,
-                        onEdgeSwipeBack = { goBack() },
-                        onSwipeRight = { turnPrevPageOrChapter() },
-                        onSwipeLeft = { turnNextPageOrChapter() },
+                        enabled = !isOverlayOpen,
+                        onEdgeSwipeBack = {
+                            if (isSelectingNoteWords) {
+                                if (pageMode == ReaderPageMode.PAGED && safePageIndex > 0) {
+                                    turnPrevPageInChapterOnly()
+                                } else {
+                                    viewModel.cancelNoteWordSelection()
+                                }
+                            } else {
+                                goBack()
+                            }
+                        },
+                        onSwipeRight = {
+                            if (isSelectingNoteWords) turnPrevPageInChapterOnly() else turnPrevPageOrChapter()
+                        },
+                        onSwipeLeft = {
+                            if (isSelectingNoteWords) turnNextPageInChapterOnly() else turnNextPageOrChapter()
+                        },
                     ),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -1430,10 +1495,15 @@ class TextReaderScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             LightText(
-                                text = if (selectedCount > 0) {
-                                    "Tap words to underline or remove, then tap Done"
-                                } else {
-                                    "Tap at least one word to underline"
+                                text = when {
+                                    pageMode == ReaderPageMode.PAGED && pages.size > 1 && selectedCount > 0 ->
+                                        "Tap words or turn pages, then tap Done"
+                                    pageMode == ReaderPageMode.PAGED && pages.size > 1 ->
+                                        "Tap words to underline · swipe or Prev/Next to turn pages"
+                                    selectedCount > 0 ->
+                                        "Tap words to underline or remove, then tap Done"
+                                    else ->
+                                        "Tap at least one word to underline"
                                 },
                                 variant = LightTextVariant.Detail,
                                 lighten = true,
@@ -1889,10 +1959,10 @@ class TextReaderScreen(
                         }
                     }
 
-                    // Quiet bottom page indicator & tap controls in PAGED mode (hidden in Full Screen)
-                    if (!isFullScreen && !isSelectingNoteWords && pageMode == ReaderPageMode.PAGED && currentChapter != null && pages.isNotEmpty()) {
-                        val canGoBack = safePageIndex > 0 || hasPrev
-                        val canGoForward = safePageIndex < pages.lastIndex || hasNext
+                    // Quiet bottom page indicator & tap controls in PAGED mode (always visible during note word selection)
+                    if ((!isFullScreen || isSelectingNoteWords) && pageMode == ReaderPageMode.PAGED && currentChapter != null && pages.isNotEmpty()) {
+                        val canGoBack = if (isSelectingNoteWords) safePageIndex > 0 else (safePageIndex > 0 || hasPrev)
+                        val canGoForward = if (isSelectingNoteWords) safePageIndex < pages.lastIndex else (safePageIndex < pages.lastIndex || hasNext)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1906,7 +1976,9 @@ class TextReaderScreen(
                                     lighten = true,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .lightClickable { turnPrevPageOrChapter() },
+                                        .lightClickable {
+                                            if (isSelectingNoteWords) turnPrevPageInChapterOnly() else turnPrevPageOrChapter()
+                                        },
                                 )
                             } else {
                                 Spacer(modifier = Modifier.weight(1f))
@@ -1927,7 +1999,9 @@ class TextReaderScreen(
                                         text = "Next →",
                                         variant = LightTextVariant.Detail,
                                         lighten = true,
-                                        modifier = Modifier.lightClickable { turnNextPageOrChapter() },
+                                        modifier = Modifier.lightClickable {
+                                            if (isSelectingNoteWords) turnNextPageInChapterOnly() else turnNextPageOrChapter()
+                                        },
                                     )
                                 }
                             }

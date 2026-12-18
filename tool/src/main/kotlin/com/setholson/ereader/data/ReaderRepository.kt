@@ -101,6 +101,12 @@ class ReaderRepository(
         map[KEY_WHEEL_SPIN_ACCELERATION]?.toBooleanStrictOrNull() ?: true
     }
 
+    val wheelInvertedFlow: Flow<Boolean> = settingsMap.map { map ->
+        val inverted = map[KEY_WHEEL_INVERTED]?.toBooleanStrictOrNull() ?: false
+        com.setholson.ereader.ui.WheelModeSession.inverted = inverted
+        inverted
+    }
+
     val bookmarkOnLeftFlow: Flow<Boolean> = settingsMap.map { map ->
         map[KEY_BOOKMARK_ON_LEFT]?.toBooleanStrictOrNull() ?: true
     }
@@ -195,6 +201,24 @@ class ReaderRepository(
     suspend fun toggleWheelSpinAcceleration(): Boolean = withContext(Dispatchers.IO) {
         val next = !getWheelSpinAccelerationSync()
         database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_SPIN_ACCELERATION, next.toString()))
+        next
+    }
+
+    suspend fun getWheelInvertedSync(): Boolean = withContext(Dispatchers.IO) {
+        val inverted = database.settingDao().getSettingSync(KEY_WHEEL_INVERTED)?.toBooleanStrictOrNull() ?: false
+        com.setholson.ereader.ui.WheelModeSession.inverted = inverted
+        inverted
+    }
+
+    suspend fun setWheelInverted(inverted: Boolean) = withContext(Dispatchers.IO) {
+        com.setholson.ereader.ui.WheelModeSession.inverted = inverted
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_INVERTED, inverted.toString()))
+    }
+
+    suspend fun toggleWheelInverted(): Boolean = withContext(Dispatchers.IO) {
+        val next = !getWheelInvertedSync()
+        com.setholson.ereader.ui.WheelModeSession.inverted = next
+        database.settingDao().putSetting(ReaderSettingEntity(KEY_WHEEL_INVERTED, next.toString()))
         next
     }
 
@@ -869,6 +893,7 @@ class ReaderRepository(
         private const val KEY_WHEEL_CONTROLS_ENABLED = "wheel_controls_enabled_v2"
         private const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
         private const val KEY_WHEEL_SPIN_ACCELERATION = "wheel_spin_acceleration"
+        private const val KEY_WHEEL_INVERTED = "wheel_inverted"
         private const val KEY_BOOKMARK_ON_LEFT = "bookmark_on_left"
         private const val KEY_PDF_ROTATION_PREFIX = "pdf_rot_"
         private const val KEY_PDF_TEXT_MODE_PREFIX = "pdf_text_mode_"
