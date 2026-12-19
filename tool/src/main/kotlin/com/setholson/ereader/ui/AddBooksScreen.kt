@@ -60,7 +60,7 @@ import kotlinx.coroutines.launch
 
 enum class AddBooksTab(val label: String) {
     CLASSICS("Free Classics"),
-    WIFI("Wi-Fi Upload"),
+    WIFI("Studio / Wi-Fi"),
     URL("From URL"),
 }
 
@@ -481,7 +481,7 @@ class AddBooksScreen(
 
                             AddBooksTab.WIFI -> {
                                 LightText(
-                                    text = "SEND BOOKS FROM YOUR COMPUTER OR PHONE",
+                                    text = "DESKTOP STUDY STUDIO & WI-FI TRANSFER",
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
                                     modifier = Modifier.padding(end = rightPad, bottom = 8.dp),
@@ -500,7 +500,7 @@ class AddBooksScreen(
                                 ) {
                                     if (serverUrl != null) {
                                         LightText(
-                                            text = "WIFI TRANSFER ACTIVE",
+                                            text = "DESKTOP STUDY STUDIO ACTIVE",
                                             variant = LightTextVariant.Detail,
                                             lighten = true,
                                         )
@@ -511,30 +511,30 @@ class AddBooksScreen(
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
                                         LightText(
-                                            text = "1. Connect your computer or phone to the same Wi-Fi.\n2. Open the address above in Chrome, Safari, or any browser.\n3. Drag & drop .epub, .pdf, .txt, or .md files (or paste a book URL) — they appear in your Library right away.\n4. Keep this screen open while transferring.",
+                                            text = "1. Connect your computer to the same Wi-Fi.\n2. Open the address above in Chrome, Safari, or any browser.\n3. Read EPUB, PDF & TXT books in Split View, underline passages, type full notes (synced live to your phone), or drag & drop books and backups.\n4. Keep this screen open while connected.",
                                             variant = LightTextVariant.Detail,
                                             lighten = true,
                                         )
                                         Spacer(modifier = Modifier.height(10.dp))
-                                        ActionPill("Stop Server", highlighted = false) { viewModel.stopWifiServer() }
+                                        ActionPill("Stop Studio", highlighted = false) { viewModel.stopWifiServer() }
                                     } else {
                                         LightText(
-                                            text = "Wi-Fi Server Stopped",
+                                            text = "Desktop Study Studio Stopped",
                                             variant = LightTextVariant.Subheading,
                                         )
                                         LightText(
-                                            text = "Start a private local upload page on your Light Phone so you can drag-and-drop EPUB, PDF, TXT, or Markdown books from any browser on your Wi-Fi network.",
+                                            text = "Start a private local browser studio on your Light Phone to read books, take full keyboard notes, underline passages, export backups, or upload EPUB, PDF, TXT & Markdown files over Wi-Fi.",
                                             variant = LightTextVariant.Detail,
                                             lighten = true,
                                             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
                                         )
-                                        ActionPill("Start Wi-Fi Transfer", highlighted = true) { viewModel.startWifiServer() }
+                                        ActionPill("Start Study Studio", highlighted = true) { viewModel.startWifiServer() }
                                     }
                                 }
 
                                 if (wifiEvents.isNotEmpty()) {
                                     LightText(
-                                        text = "RECENT TRANSFERS",
+                                        text = "RECENT STUDIO ACTIVITY",
                                         variant = LightTextVariant.Detail,
                                         lighten = true,
                                         modifier = Modifier.padding(end = rightPad, bottom = 6.dp),

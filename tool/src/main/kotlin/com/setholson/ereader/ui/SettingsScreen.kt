@@ -1097,14 +1097,14 @@ class SettingsScreen(
                             }
                         }
 
-                        // 3b. LOCAL WI-FI BOOK UPLOAD (OPTIONAL)
+                        // 3b. DESKTOP STUDY STUDIO & WI-FI UPLOAD
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(end = rightPad, bottom = 18.dp)
                                 .border(
                                     width = 1.dp,
-                                    color = LightThemeTokens.colors.content.copy(alpha = 0.4f),
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.7f),
                                     shape = RoundedCornerShape(4.dp),
                                 )
                                 .lightClickable {
@@ -1117,18 +1117,18 @@ class SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 LightText(
-                                    text = "Wi-Fi Book Upload",
+                                    text = "Desktop Study Studio",
                                     variant = LightTextVariant.Subheading,
                                 )
                                 LightText(
-                                    text = "Send EPUB, PDF, TXT, or MD books directly from any browser on your local Wi-Fi.",
+                                    text = "Read books, take full keyboard notes, underline passages, and upload or back up books in any computer browser over Wi-Fi.",
                                     variant = LightTextVariant.Detail,
                                     lighten = true,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            SettingsPill("Open", highlighted = false) {
+                            SettingsPill("Open", highlighted = true) {
                                 navigateTo(screenFactory = { act ->
                                     AddBooksScreen(act, initialTab = AddBooksTab.WIFI)
                                 })
