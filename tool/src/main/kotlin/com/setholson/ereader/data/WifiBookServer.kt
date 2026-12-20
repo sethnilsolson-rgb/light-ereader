@@ -1,6 +1,7 @@
 package com.setholson.ereader.data
 
 import android.graphics.Bitmap
+import android.graphics.fonts.SystemFonts
 import com.setholson.ereader.db.BookBookmarkEntity
 import com.setholson.ereader.db.BookNoteEntity
 import com.setholson.ereader.model.BookFormat
@@ -10,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -28,6 +30,7 @@ import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
 private data class ReaderStudioBookDto(
@@ -182,6 +185,15 @@ private data class SaveProgressRequest(
     val totalPositions: Int = 1,
 )
 
+data class ReaderStudioFontFace(
+    val index: Int,
+    val file: File,
+    val weight: Int,
+    val italic: Boolean,
+    val mimeType: String,
+    val formatHint: String,
+)
+
 /**
  * Local Wi-Fi HTTP server powering the **Light Phone E-Reader Desktop Study Studio**.
  *
@@ -196,22 +208,42 @@ private data class SaveProgressRequest(
 class WifiBookServer(
     private val booksDir: File,
     private val repository: ReaderRepository? = null,
-    private val onBookChanged: (String) -> Unit,
+    private val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
+    private val onIdleTimeout: () -> Unit = {},
+    private val fontFacesProvider: () -> List<ReaderStudioFontFace> = { discoverLightSystemFonts() },
+    private val onBookChanged: (String) -> Unit = {},
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
+    private val fontFaces: List<ReaderStudioFontFace> by lazy { fontFacesProvider() }
+
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
+    private var idleWatchdogJob: Job? = null
+    private val idleTriggered = AtomicBoolean(false)
+
+    @Volatile
+    private var lastActivityMs: Long = System.currentTimeMillis()
 
     val isRunning: Boolean
         get() = serverSocket != null && !(serverSocket?.isClosed ?: true)
 
     var boundPort: Int = 0
         private set
+
+    fun touchActivity() {
+        lastActivityMs = System.currentTimeMillis()
+    }
+
+    fun markPhoneForeground(inForeground: Boolean) {
+        if (!inForeground || isRunning) {
+            touchActivity()
+        }
+    }
 
     fun start(preferredPorts: List<Int> = listOf(8080, 8765, 8888, 0)): Result<String> = runCatching {
         stop()
@@ -220,6 +252,8 @@ class WifiBookServer(
         val socket = bindFirstAvailablePort(preferredPorts)
         serverSocket = socket
         boundPort = socket.localPort
+        idleTriggered.set(false)
+        touchActivity()
 
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = serverScope
@@ -234,6 +268,30 @@ class WifiBookServer(
             }
         }
 
+        if (idleTimeoutMs > 0L) {
+            idleWatchdogJob = serverScope.launch {
+                val checkIntervalMs = minOf(15_000L, (idleTimeoutMs / 4L).coerceAtLeast(40L))
+                while (isActive && !socket.isClosed) {
+                    delay(checkIntervalMs)
+                    if (System.currentTimeMillis() - lastActivityMs >= idleTimeoutMs) {
+                        if (idleTriggered.compareAndSet(false, true)) {
+                            onBookChanged("Auto-stopped after inactivity")
+                            runCatching { serverSocket?.close() }
+                            serverSocket = null
+                            boundPort = 0
+                            acceptJob?.cancel()
+                            acceptJob = null
+                            onIdleTimeout()
+                            val oldScope = scope
+                            scope = null
+                            oldScope?.cancel()
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
         val ip = findLocalIpv4Address() ?: if (preferredPorts == listOf(0)) {
             "127.0.0.1"
         } else {
@@ -243,8 +301,11 @@ class WifiBookServer(
     }
 
     fun stop() {
+        idleTriggered.set(true)
         runCatching { serverSocket?.close() }
         serverSocket = null
+        idleWatchdogJob?.cancel()
+        idleWatchdogJob = null
         acceptJob?.cancel()
         acceptJob = null
         scope?.cancel()
@@ -271,6 +332,7 @@ class WifiBookServer(
             val output = client.getOutputStream()
 
             val requestLine = readAsciiLine(input) ?: return
+            touchActivity()
             val parts = requestLine.split(' ')
             if (parts.size < 2) return
             val method = parts[0].uppercase(Locale.US)
@@ -294,6 +356,15 @@ class WifiBookServer(
             when {
                 method == "GET" && (path == "/" || path == "/index.html") -> {
                     sendResponse(output, 200, "text/html; charset=utf-8", STUDIO_PAGE_HTML.toByteArray(Charsets.UTF_8))
+                }
+                (method == "GET" || method == "POST") && path == "/api/ping" -> {
+                    sendJson(output, 200, """{"ok":true}""")
+                }
+                method == "GET" && path == "/api/fonts.css" -> {
+                    handleFontsCss(output)
+                }
+                method == "GET" && path == "/api/font" -> {
+                    handleFontFile(output, query)
                 }
                 method == "GET" && path == "/api/books" -> {
                     val jsonBody = buildBooksJson()
@@ -1062,11 +1133,64 @@ class WifiBookServer(
         return """{"books":[$items]}"""
     }
 
+    private fun handleFontsCss(output: OutputStream) {
+        val css = buildString {
+            if (fontFaces.isEmpty()) {
+                append("/* Light system Akkurat font not present on this device */\n")
+            } else {
+                for (face in fontFaces) {
+                    val styleStr = if (face.italic) "italic" else "normal"
+                    append("@font-face {\n")
+                    append("  font-family: 'LightAkkurat';\n")
+                    append("  src: url('/api/font?i=${face.index}') format('${face.formatHint}');\n")
+                    append("  font-weight: ${face.weight};\n")
+                    append("  font-style: $styleStr;\n")
+                    append("  font-display: swap;\n")
+                    append("}\n")
+                }
+            }
+        }
+        sendResponse(
+            output = output,
+            status = 200,
+            contentType = "text/css; charset=utf-8",
+            body = css.toByteArray(Charsets.UTF_8),
+            cacheControl = "public, max-age=3600",
+        )
+    }
+
+    private fun handleFontFile(output: OutputStream, query: String) {
+        val idx = parseQueryParam(query, "i")?.toIntOrNull()
+        val face = idx?.let { i -> fontFaces.firstOrNull { it.index == i } }
+        if (face == null || !face.file.exists() || !face.file.canRead()) {
+            sendResponse(output, 404, "text/plain; charset=utf-8", "Font not found".toByteArray(Charsets.UTF_8))
+            return
+        }
+        val bytes = runCatching { face.file.readBytes() }.getOrNull()
+        if (bytes == null) {
+            sendResponse(output, 404, "text/plain; charset=utf-8", "Font unreadable".toByteArray(Charsets.UTF_8))
+            return
+        }
+        sendResponse(
+            output = output,
+            status = 200,
+            contentType = face.mimeType,
+            body = bytes,
+            cacheControl = "public, max-age=86400",
+        )
+    }
+
     private fun sendJson(output: OutputStream, status: Int, body: String) {
         sendResponse(output, status, "application/json; charset=utf-8", body.toByteArray(Charsets.UTF_8))
     }
 
-    private fun sendResponse(output: OutputStream, status: Int, contentType: String, body: ByteArray) {
+    private fun sendResponse(
+        output: OutputStream,
+        status: Int,
+        contentType: String,
+        body: ByteArray,
+        cacheControl: String = "no-store",
+    ) {
         val reason = when (status) {
             200 -> "OK"
             400 -> "Bad Request"
@@ -1077,7 +1201,7 @@ class WifiBookServer(
             append("HTTP/1.1 $status $reason\r\n")
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${body.size}\r\n")
-            append("Cache-Control: no-store\r\n")
+            append("Cache-Control: $cacheControl\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(Charsets.US_ASCII))
@@ -1154,6 +1278,41 @@ class WifiBookServer(
     }
 
     companion object {
+        const val DEFAULT_IDLE_TIMEOUT_MS: Long = 5L * 60L * 1000L
+
+        fun discoverLightSystemFonts(): List<ReaderStudioFontFace> {
+            return runCatching {
+                val seen = HashSet<Pair<Int, Boolean>>()
+                SystemFonts.getAvailableFonts()
+                    .filter { it.file?.name?.contains("Akkurat", ignoreCase = true) == true }
+                    .sortedWith(compareBy({ it.style.weight }, { it.style.slant }))
+                    .mapNotNull { font ->
+                        val file = font.file ?: return@mapNotNull null
+                        if (!file.exists() || !file.canRead()) return@mapNotNull null
+                        val weight = font.style.weight
+                        val italic = font.style.slant != 0
+                        if (!seen.add(weight to italic)) return@mapNotNull null
+                        val ext = file.extension.lowercase(Locale.US)
+                        val (mime, fmt) = when (ext) {
+                            "otf" -> "font/otf" to "opentype"
+                            "woff2" -> "font/woff2" to "woff2"
+                            else -> "font/ttf" to "truetype"
+                        }
+                        Triple(file, weight to italic, mime to fmt)
+                    }
+                    .mapIndexed { idx, (file, stylePair, typePair) ->
+                        ReaderStudioFontFace(
+                            index = idx,
+                            file = file,
+                            weight = stylePair.first,
+                            italic = stylePair.second,
+                            mimeType = typePair.first,
+                            formatHint = typePair.second,
+                        )
+                    }
+            }.getOrDefault(emptyList())
+        }
+
         fun findLocalIpv4Address(): String? {
             val candidates = mutableListOf<Pair<Int, String>>()
             val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
@@ -1185,6 +1344,7 @@ class WifiBookServer(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Light Phone E-Reader — Desktop Study Studio</title>
+<link rel="stylesheet" href="/api/fonts.css">
 <style>
   :root {
     --bg: #f7f6f2;
@@ -1199,8 +1359,8 @@ class WifiBookServer(
     --accent-fg: #ffffff;
     --ul-bg: rgba(20, 20, 20, 0.08);
     --ul-border: #141414;
-    --font-ui: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-    --font-read: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+    --font-ui: "LightAkkurat", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    --font-read: var(--font-ui);
     --read-size: 19px;
   }
   body.dark {
@@ -1217,8 +1377,8 @@ class WifiBookServer(
     --ul-bg: rgba(255, 255, 255, 0.12);
     --ul-border: #f3f2ee;
   }
-  body.sans {
-    --font-read: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  body.serif {
+    --font-read: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; padding: 0; background: var(--bg); color: var(--ink); font-family: var(--font-ui); -webkit-font-smoothing: antialiased; }
@@ -1444,7 +1604,7 @@ class WifiBookServer(
   }
 </style>
 </head>
-<body>
+<body class="dark">
 <div class="app">
   <header class="topbar">
     <div class="brand">
@@ -1457,10 +1617,10 @@ class WifiBookServer(
     </div>
     <div class="top-controls">
       <button class="btn" id="btnSplit" title="Compare two chapters or books side-by-side">Split View</button>
-      <button class="btn" id="btnFont">Serif</button>
+      <button class="btn" id="btnFont">Font: Light</button>
       <button class="btn" id="btnSmaller">A−</button>
       <button class="btn" id="btnLarger">A+</button>
-      <button class="btn" id="btnTheme">Dark</button>
+      <button class="btn" id="btnTheme">Paper</button>
       <button class="btn primary" id="btnQuickTransfer">Upload / Backup</button>
     </div>
   </header>
@@ -1657,7 +1817,10 @@ async function openBook(bookId, explicitPos) {
   }
 }
 
-async function loadChapter(bookId, pos, syncProgress) {
+async function loadChapter(bookId, pos, syncProgress, opts) {
+  const o = opts || {};
+  const sameSection = !!(S.chapter && S.chapter.bookId === bookId && S.chapter.positionIndex === pos);
+  const preserveScroll = o.preserveScroll != null ? o.preserveScroll : sameSection;
   const ch = await apiGet('/api/chapter?id=' + encodeURIComponent(bookId) + '&pos=' + pos);
   S.chapter = ch;
   $('pTitle').textContent = ch.bookTitle;
@@ -1667,7 +1830,7 @@ async function loadChapter(bookId, pos, syncProgress) {
   $('btnBookmark').textContent = ch.bookmarked ? '★ Bookmarked' : '☆ Bookmark';
   $('btnBookmark').classList.toggle('active', !!ch.bookmarked);
 
-  renderPrimaryCanvas();
+  renderPrimaryCanvas(preserveScroll);
   renderNotebook();
   if (S.leftTab === 'toc') renderLeft();
 
@@ -1709,9 +1872,10 @@ function renderAnnotatedText(text, blockIdx, notes) {
   return out;
 }
 
-function renderPrimaryCanvas() {
+function renderPrimaryCanvas(preserveScroll) {
   const ch = S.chapter;
   const host = $('primaryScroll');
+  const savedScroll = preserveScroll ? host.scrollTop : 0;
   if (!ch) {
     host.innerHTML = '<div class="empty">Select a book from your Library to start studying.</div>';
     return;
@@ -1732,12 +1896,13 @@ function renderPrimaryCanvas() {
         '<img class="pdf-img ' + (S.pdfInvert ? 'invert' : '') + '" id="pdfPageImg" src="' + imgUrl + '" style="width:' + S.pdfZoom + '%;" alt="PDF Page ' + (ch.positionIndex + 1) + '">' +
       '</div>';
     const prev = $('pdfPrev'), next = $('pdfNext');
-    if (prev) prev.onclick = () => ch.prevIndex != null && loadChapter(ch.bookId, ch.prevIndex, true);
-    if (next) next.onclick = () => ch.nextIndex != null && loadChapter(ch.bookId, ch.nextIndex, true);
-    $('pdfZoomOut').onclick = () => { S.pdfZoom = Math.max(50, S.pdfZoom - 15); renderPrimaryCanvas(); };
-    $('pdfZoomIn').onclick = () => { S.pdfZoom = Math.min(180, S.pdfZoom + 15); renderPrimaryCanvas(); };
-    $('pdfInvertBtn').onclick = () => { S.pdfInvert = !S.pdfInvert; renderPrimaryCanvas(); };
-    host.scrollTop = 0;
+    if (prev) prev.onclick = () => ch.prevIndex != null && loadChapter(ch.bookId, ch.prevIndex, true, { preserveScroll: false });
+    if (next) next.onclick = () => ch.nextIndex != null && loadChapter(ch.bookId, ch.nextIndex, true, { preserveScroll: false });
+    $('pdfZoomOut').onclick = () => { S.pdfZoom = Math.max(50, S.pdfZoom - 15); renderPrimaryCanvas(true); };
+    $('pdfZoomIn').onclick = () => { S.pdfZoom = Math.min(180, S.pdfZoom + 15); renderPrimaryCanvas(true); };
+    $('pdfInvertBtn').onclick = () => { S.pdfInvert = !S.pdfInvert; renderPrimaryCanvas(true); };
+    host.scrollTop = savedScroll;
+    if (preserveScroll) requestAnimationFrame(() => { host.scrollTop = savedScroll; });
     return;
   }
 
@@ -1758,11 +1923,12 @@ function renderPrimaryCanvas() {
   html += '</div></article>';
 
   host.innerHTML = html;
-  host.scrollTop = 0;
+  host.scrollTop = savedScroll;
+  if (preserveScroll) requestAnimationFrame(() => { host.scrollTop = savedScroll; });
 
   const pBtn = $('chPrevBtn'), nBtn = $('chNextBtn');
-  if (pBtn) pBtn.onclick = () => loadChapter(ch.bookId, ch.prevIndex, true);
-  if (nBtn) nBtn.onclick = () => loadChapter(ch.bookId, ch.nextIndex, true);
+  if (pBtn) pBtn.onclick = () => loadChapter(ch.bookId, ch.prevIndex, true, { preserveScroll: false });
+  if (nBtn) nBtn.onclick = () => loadChapter(ch.bookId, ch.nextIndex, true, { preserveScroll: false });
 
   host.querySelectorAll('.ul-span').forEach(el => {
     el.addEventListener('click', ev => {
@@ -1961,6 +2127,7 @@ $('btnBookmark').onclick = async () => {
 
 function renderNotebook() {
   const list = $('nbList');
+  const prevNbScroll = list.scrollTop;
   if (S.nbFilter === 'bookmarks') {
     $('nbCount').textContent = S.allBookmarks.length + ' bookmarks';
     if (!S.allBookmarks.length) {
@@ -1977,6 +2144,7 @@ function renderNotebook() {
         '</div>' +
       '</div>'
     ).join('');
+    list.scrollTop = prevNbScroll;
     list.querySelectorAll('[data-jump-book]').forEach(el => {
       el.onclick = () => openBook(el.getAttribute('data-jump-book'), Number(el.getAttribute('data-jump-pos')));
     });
@@ -1984,7 +2152,7 @@ function renderNotebook() {
       el.onclick = async () => {
         await fetch('/api/bookmark/delete?id=' + el.getAttribute('data-del-bm'), { method: 'POST' });
         await refreshLibrary(false);
-        if (S.chapter) await loadChapter(S.chapter.bookId, S.chapter.positionIndex, false);
+        if (S.chapter) await loadChapter(S.chapter.bookId, S.chapter.positionIndex, false, { preserveScroll: true });
       };
     });
     return;
@@ -1999,7 +2167,7 @@ function renderNotebook() {
   $('nbCount').textContent = notes.length + (notes.length === 1 ? ' note' : ' notes');
 
   if (!notes.length) {
-    list.innerHTML = '<div class="empty">No notes here yet. Highlight any sentence in your book to underline &amp; add a study note.</div>';
+    list.innerHTML = '<div class="empty">No notes here yet. Select any sentence in your book to underline &amp; add a study note.</div>';
     return;
   }
   list.innerHTML = notes.map(n =>
@@ -2016,6 +2184,7 @@ function renderNotebook() {
       '</div>' +
     '</div>'
   ).join('');
+  list.scrollTop = prevNbScroll;
 
   list.querySelectorAll('[data-jump-book]').forEach(el => {
     el.onclick = () => openBook(el.getAttribute('data-jump-book'), Number(el.getAttribute('data-jump-pos')));
@@ -2283,8 +2452,8 @@ $('btnQuickTransfer').onclick = () => {
 };
 
 $('btnFont').onclick = () => {
-  const isSans = document.body.classList.toggle('sans');
-  $('btnFont').textContent = isSans ? 'Sans' : 'Serif';
+  const isSerif = document.body.classList.toggle('serif');
+  $('btnFont').textContent = isSerif ? 'Font: Serif' : 'Font: Light';
 };
 $('btnSmaller').onclick = () => {
   S.fontSize = Math.max(14, S.fontSize - 2);
@@ -2302,9 +2471,24 @@ $('btnTheme').onclick = () => {
 document.addEventListener('keydown', e => {
   if (document.activeElement && (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'INPUT')) return;
   if (!S.chapter) return;
-  if (e.key === 'ArrowLeft' && S.chapter.prevIndex != null) loadChapter(S.chapter.bookId, S.chapter.prevIndex, true);
-  if (e.key === 'ArrowRight' && S.chapter.nextIndex != null) loadChapter(S.chapter.bookId, S.chapter.nextIndex, true);
+  if (e.key === 'ArrowLeft' && S.chapter.prevIndex != null) loadChapter(S.chapter.bookId, S.chapter.prevIndex, true, { preserveScroll: false });
+  if (e.key === 'ArrowRight' && S.chapter.nextIndex != null) loadChapter(S.chapter.bookId, S.chapter.nextIndex, true, { preserveScroll: false });
 });
+
+// Keep phone server alive while user is actively reading/scrolling/typing; stay silent when idle so 5-min auto-stop saves battery
+let lastInteractionAt = Date.now();
+['pointerdown', 'keydown', 'wheel', 'scroll'].forEach(evt => {
+  document.addEventListener(evt, () => { lastInteractionAt = Date.now(); }, { passive: true, capture: true });
+});
+setInterval(() => {
+  if (Date.now() - lastInteractionAt < 60000) {
+    fetch('/api/ping', { method: 'POST' })
+      .then(r => {
+        if (!r.ok) $('syncBadge').textContent = 'Paused on Phone';
+      })
+      .catch(() => { $('syncBadge').textContent = 'Paused on Phone'; });
+  }
+}, 45000);
 
 refreshLibrary(true);
 </script>

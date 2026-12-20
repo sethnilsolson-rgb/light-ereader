@@ -104,12 +104,18 @@ class AddBooksViewModel(
     private val _errorText = MutableStateFlow<String?>(null)
     val errorText: StateFlow<String?> = _errorText.asStateFlow()
 
+    private val _autoStopped = MutableStateFlow(false)
+    val autoStopped: StateFlow<Boolean> = _autoStopped.asStateFlow()
+
     private var wifiServer: WifiBookServer? = null
+    private var hasAutoStartedWifi: Boolean = false
 
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
         refreshDownloadedCatalog()
-        if (_activeTab.value == AddBooksTab.WIFI && _serverUrl.value == null) {
+        wifiServer?.markPhoneForeground(true)
+        if (_activeTab.value == AddBooksTab.WIFI && _serverUrl.value == null && !hasAutoStartedWifi) {
+            hasAutoStartedWifi = true
             startWifiServer()
         }
     }
@@ -120,7 +126,8 @@ class AddBooksViewModel(
     }
 
     override fun onAppPause() {
-        stopWifiServer()
+        // Keep the studio running when the phone screen turns off; auto-stops after 5 min idle.
+        wifiServer?.markPhoneForeground(false)
         super.onAppPause()
     }
 
@@ -170,6 +177,7 @@ class AddBooksViewModel(
     fun startWifiServer() {
         viewModelScope.launch(Dispatchers.IO) {
             _errorText.value = null
+            _autoStopped.value = false
             wifiServer?.stop()
             val server = WifiBookServer(
                 booksDir = repository.booksRootDir,
@@ -178,6 +186,11 @@ class AddBooksViewModel(
                     refreshDownloadedCatalog()
                 },
                 repository = repository,
+                onIdleTimeout = {
+                    wifiServer = null
+                    _serverUrl.value = null
+                    _autoStopped.value = true
+                },
             )
             val result = server.start()
             result.onSuccess { url ->
@@ -195,6 +208,7 @@ class AddBooksViewModel(
         wifiServer?.stop()
         wifiServer = null
         _serverUrl.value = null
+        _autoStopped.value = false
     }
 
     fun setUrlValue(value: String) {
@@ -290,6 +304,7 @@ class AddBooksScreen(
         val isDownloadingUrl by viewModel.isDownloadingUrl.collectAsState()
         val urlStatus by viewModel.urlStatus.collectAsState()
         val errorText by viewModel.errorText.collectAsState()
+        val autoStopped by viewModel.autoStopped.collectAsState()
 
         LightTheme(colors = themeColors) {
 
@@ -511,7 +526,7 @@ class AddBooksScreen(
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
                                         LightText(
-                                            text = "1. Connect your computer to the same Wi-Fi.\n2. Open the address above in Chrome, Safari, or any browser.\n3. Read EPUB, PDF & TXT books in Split View, underline passages, type full notes (synced live to your phone), or drag & drop books and backups.\n4. Keep this screen open while connected.",
+                                            text = "1. Connect your computer to the same Wi-Fi.\n2. Open the address above in Chrome, Safari, or any browser.\n3. Read EPUB, PDF & TXT books in Split View, underline passages, type full notes (synced live to your phone), or drag & drop books and backups.\n4. You can turn off the phone screen to save battery. Studio turns off automatically after 5 min of inactivity.",
                                             variant = LightTextVariant.Detail,
                                             lighten = true,
                                         )
@@ -519,11 +534,15 @@ class AddBooksScreen(
                                         ActionPill("Stop Studio", highlighted = false) { viewModel.stopWifiServer() }
                                     } else {
                                         LightText(
-                                            text = "Desktop Study Studio Stopped",
+                                            text = if (autoStopped) "Study Studio Auto-Stopped" else "Desktop Study Studio Stopped",
                                             variant = LightTextVariant.Subheading,
                                         )
                                         LightText(
-                                            text = "Start a private local browser studio on your Light Phone to read books, take full keyboard notes, underline passages, export backups, or upload EPUB, PDF, TXT & Markdown files over Wi-Fi.",
+                                            text = if (autoStopped) {
+                                                "Turned off automatically after 5 minutes of inactivity to save battery."
+                                            } else {
+                                                "Start a private local browser studio on your Light Phone to read books, take full keyboard notes, underline passages, export backups, or upload EPUB, PDF, TXT & Markdown files over Wi-Fi."
+                                            },
                                             variant = LightTextVariant.Detail,
                                             lighten = true,
                                             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
